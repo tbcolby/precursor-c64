@@ -218,7 +218,11 @@ pub struct App {
     /// C64 time still to be run, in microseconds, and when that was worked out.
     owed: u64,
     then: u64,
-    next_picture: u64,
+    /// When the last picture was shown, and how long painting it took.
+    shown: u64,
+    painting: u64,
+    /// A picture is painted but not shown yet.
+    pending: bool,
     foreground: bool,
     /// The ending is on the screen.
     over_shown: bool,
@@ -260,7 +264,9 @@ impl App {
             painter: Painter::new(),
             owed: 0,
             then: 0,
-            next_picture: 0,
+            shown: 0,
+            painting: 0,
+            pending: false,
             foreground: true,
             over_shown: false,
         };
@@ -683,7 +689,6 @@ impl App {
         self.overlay = if self.mode == Mode::Running { Overlay::None } else { self.overlay };
         self.then = self.clock.elapsed_ms();
         self.owed = 0;
-        self.next_picture = self.then;
     }
 
     fn delete(&mut self, i: usize) {
@@ -800,11 +805,13 @@ impl App {
         if !self.wants_frames() {
             return;
         }
-        let Some(m) = self.machine.as_mut() else { return };
         let now = self.clock.elapsed_ms();
         self.owed = (self.owed + now.saturating_sub(self.then) * 1000).min(MOST_OWED_US);
         self.then = now;
-        let draw = now >= self.next_picture;
+        self.show(now);
+        // Paint the next picture so that it is ready when it may be shown.
+        let draw = !self.pending && now + self.painting >= self.shown + PICTURE_MS;
+        let Some(m) = self.machine.as_mut() else { return };
         if self.warp {
             self.owed = 0;
             loop {
@@ -845,11 +852,23 @@ impl App {
                 self.over_shown = true;
                 self.draw_info(true);
             }
-            if self.paint() || found || over {
-                self.screen.flush();
-                self.next_picture = self.clock.elapsed_ms();
+            let start = self.clock.elapsed_ms();
+            self.pending = self.paint() || found || over;
+            let end = self.clock.elapsed_ms();
+            self.painting = (end - start).min(PICTURE_MS);
+            if !self.pending {
+                self.shown = now; // nothing new: look again in a while
             }
-            self.next_picture = self.next_picture.max(now) + PICTURE_MS;
+            self.show(end);
+        }
+    }
+
+    /// Show what has been painted, if the last picture was long enough ago.
+    fn show(&mut self, now: u64) {
+        if self.pending && now >= self.shown + PICTURE_MS {
+            self.screen.flush();
+            self.shown = self.clock.elapsed_ms();
+            self.pending = false;
         }
     }
 
@@ -1319,7 +1338,8 @@ impl App {
         self.draw_info(true);
         self.screen.flush();
         self.go_on();
-        self.next_picture = self.then + PICTURE_MS;
+        self.shown = self.then;
+        self.pending = false;
     }
 
     /// Bring the picture on the screen up to date. False if it was.
