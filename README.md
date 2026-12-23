@@ -1,68 +1,102 @@
 # Precursor C64
 
-A Commodore 64 emulator for [Precursor](https://precursor.dev), built on `precursor-appkit`. It is a hobby-grade emulator for text-mode software and BASIC, drawn in 1 bit on Precursor's monochrome display. It is not cycle-accurate and runs only a fraction of the C64 library.
+A Commodore 64 emulator for [Precursor](https://precursor.dev), built on `precursor-appkit`. It runs PAL machines at full speed on Precursor's one-bit display: sprites, raster interrupts, smooth scrolling, all the picture modes, joysticks, disk images and saved states. There is no sound. It works line by line, not cycle by cycle, so programs that count single cycles will not look right.
 
-Four original programs are built in and run straight away. No Commodore ROMs are included: there is no BASIC until you supply your own ROM images (see Importing).
+Seven original programs are built in and run straight away. No Commodore ROMs are included: there is no BASIC until you supply your own ROM images (see Importing).
+
+Not tested on a real device. The speeds below were measured on an emulated Precursor.
 
 ## Programs
 
 | Program | What it does |
 |---|---|
+| Rooftops | Run across the town at night, jump the gaps, mind the chimneys and birds. Every night is faster. The best score is kept |
+| Swarm | Thirty of them come down, and from the second wave on some dive at you. The best score is kept |
 | Snake | Arrows or w a s d. An apple is 10 points, every ten apples it gets faster, and a hundred apples win. The best score is kept |
-| Maze | Two curved tiles picked at random that always join up. Any key swaps curves for diagonals |
+| Raster show | Colour bars, 24 sprites from a chip that has eight, and a line of text that scrolls by pixels |
 | Plasma | Four sine waves added together, in 65 patterns of dots |
+| Maze | Two curved tiles picked at random that always join up. Any key swaps curves for diagonals |
 | Rain | Letters falling down forty columns |
 
-Their 6502 source and a small assembler are in `core/programs/build.py` (running it rewrites the `.prg` files). They run without any ROMs.
-
-## Features
-
-- 6502 CPU: all 151 legal opcodes, NMOS decimal mode, stable undocumented opcodes, page-cross cycle penalties, level-triggered IRQ. Jam opcodes halt the CPU and the UI says so.
-- Memory bus with the standard banking (BASIC / KERNAL / I/O / character ROM), 64 KB RAM on the heap.
-- CIA1: keyboard matrix, timers A/B, jiffy IRQ, read-to-clear interrupt register. CIA2: bank select only.
-- VIC-II: text mode and standard hi-res bitmap mode, both character sets, raster counter derived from the cycle count (so `LDA $D012` frame-sync loops terminate). Colours are mapped to 1-bit with a contrast guard so text stays readable.
-- Frame pump: 50 ms ticks, stopped when the app is in the background or no machine is running.
-- A built-in 8x8 font, also original: capitals, small letters, signs, line and block graphics, and the reversed set.
-- PRG launch: boots the machine, copies the program in, then either types `RUN` (BASIC programs, real ROMs) or jumps to the `SYS` target / load address (machine code). A program that ends with RTS returns to the prompt. Without ROMs, a program that calls a KERNAL or BASIC routine is stopped and the screen says so.
-- Stored games and ROMs live in the PDDB and survive reboots.
+Their 6502 source is in `core/programs`, with the small assembler that turns it into the `.prg` files (`python3 core/programs/build.py`). They run without any ROMs.
 
 ## Keys
 
-Menu: Up/Down select, Enter choose, d delete an imported program (press it twice), Backspace or F4 leave the app.
+Menu: Up and Down select, Enter starts, d deletes an imported program (press it twice), Backspace or F4 leaves the app. "Go on with ..." takes up the last program where you left it.
 
-While running: letters, digits and punctuation go to the C64 keyboard; Enter = RETURN, Backspace = INST/DEL, arrows = cursor keys, F1/F2/F3 = C64 F1/F3/F5, backtick = RUN/STOP. **F4 stops the machine and returns to the menu** (Backspace is DEL here, so F4 is the exit). The menu key (center of the D-pad) is consumed by Xous and never reaches the app.
+While a program runs:
 
-A key press lasts 100 ms on the C64 side. Holding a key repeats it, and stops when you let go.
+| Key | Does |
+|---|---|
+| F4 | Pauses and opens the menu: save, load, joystick, other C64 keys, speed, picture, resets, back to the programs |
+| F3 | Changes what the arrows and Space are: joystick 2, joystick 1, or the C64's own keys |
+| Arrows, Space | The joystick and its fire button, or cursor keys and space |
+| F1, F2 | The C64's F1 and F3. The menu has all eight |
+| Letters, digits, signs, Enter, Backspace | The same on the C64 (Backspace is its DEL key) |
+| Backtick | RUN/STOP |
 
-Import screen: Backspace or F4 cancels. If a file can't be used, the next screen says why.
+The first time a program is seen reading a joystick port, the arrows become that joystick. Your own choice is remembered for each program.
 
-## Importing games and ROMs
+Precursor tells an app that a key was pressed or repeats, but not that it was let go. So there are three feels for the joystick, in the pause menu:
 
-Choose "Import game or ROM" on the menu. The device listens once on TCP port 6464 (unauthenticated, only while that screen is open; each read times out after 5 s and the whole transfer after 30 s; 64 KB cap):
+- **Hold:** the stick stays pushed while the key repeats. A tap lasts half a second, because that is how long it takes until the first repeat.
+- **Tap:** each press is a short push.
+- **Keep going:** the stick stays pushed until you press another way, or the same way again.
+
+Autofire is there too. The key in the middle of the arrows belongs to Xous and never reaches the app.
+
+## What works
+
+- **Processor:** all legal 6502 instructions and the undocumented ones with a known, stable result, decimal mode, page-crossing times, IRQ and NMI. An opcode that locks up a real C64 stops the program, and the screen says so.
+- **Picture chip (VIC-II), line by line:** text, multicolour text, extended colour, both bitmap modes, smooth scrolling both ways, 38 columns and 24 rows, the four memory banks, raster interrupts, badlines and sprites that take time from the processor. Eight sprites with multicolour, both expansions, priorities, use on several lines, and both kinds of collisions with their interrupts.
+- **Timers and ports (both CIAs):** timers once, repeating and chained, time of day clock with alarm, keyboard, both joysticks, NMI from the second chip and RESTORE.
+- **Sound chip (SID):** nothing is played. Its registers can be written, and oscillator 3 and envelope 3 can be read, which games use for random numbers and timing.
+- **Files:** `.prg`, `.p00`, `.t64` and `.d64` (35 or 40 tracks), with a list to pick from. LOAD and SAVE of a program through the KERNAL work with device 8, including `"*"`, patterns and `"$"`. What a program saves is kept beside the disk image, never in it.
+- **Four saved places** for each program, and one more that is written whenever you leave, also when another app comes to the front. A saved place is replaced only when the new one is safely stored.
+- **As fast as it can:** for waiting out slow parts.
+- **Two resets:** one that keeps the memory, and one that starts the program again.
+
+## The picture
+
+The whole 320x200 picture is shown with some of its border, one C64 pixel to one Precursor pixel, or twice as tall. Sixteen colours become black and white by brightness, in one of three styles: lines, dots, or no greys. Text keeps its contrast: when two colours next to each other would look the same, one of them gives way.
+
+## Speed
+
+One C64 picture may take 20 ms. On an emulated Precursor, one takes 2 ms at the prompt, 4 to 7 ms in the built-in programs, and 10 ms in the heaviest scene made for the purpose (eight large multicolour sprites on every line, a busy processor). All of them ran at the full 50 pictures a second inside the machine.
+
+What reaches the glass depends on how much of it changes: about 20 pictures a second in Rooftops and Rain, 10 to 17 in Swarm, 9 in the raster show, and 3 in Maze, where every letter moves. The emulated processor has a perfect cache, so a real device will be slower.
+
+## Importing
+
+Choose "Import a program, disk or ROM" on the menu. The device listens once on TCP port 6464. There is no password, so it listens only while that screen is open; a read may take 5 seconds and the whole file 60.
 
 ```bash
 printf 'mygame.prg\n' | cat - mygame.prg | nc <device-ip> 6464
+printf 'mydisk.d64\n' | cat - mydisk.d64 | nc <device-ip> 6464
 printf 'rom:basic\n'  | cat - basic.rom   | nc <device-ip> 6464   # also rom:kernal, rom:chargen
 ```
 
-Names are 1-32 characters from `A-Za-z0-9 ._-`. ROM images must be exactly 8192 bytes (BASIC, KERNAL) or 4096 (character ROM). BASIC and KERNAL are used only as a pair.
+Names are 1 to 32 characters from `A-Za-z0-9 ._-`. ROM images must be exactly 8192 bytes (BASIC, KERNAL) or 4096 (character ROM). BASIC and KERNAL are used only as a pair. Storing a disk image takes about four seconds.
 
 ## Storage
 
-PDDB dictionary `c64.games` (one key per PRG, written by delete-and-recreate so a shorter re-import leaves no stale tail) and `c64.roms` (`basic`, `kernal`, `chargen`). Snake's best score is in `c64.games` under `_best.Snake`. Nothing else is stored; machine state is not saved.
+PDDB dictionaries `c64.games` and `c64.roms`. Beside the imported files, `c64.games` holds keys that begin with `_`: best scores (`_best.`), saved places (`_state`, `_auto`, `_last`), what programs saved to disks (`_disk.`) and settings (`_setup.`, `_look`). Deleting an imported program deletes its keys too.
 
 ## Limitations
 
-- No sprites, multicolour, extended-colour text, scroll registers, border effects or raster interrupts. Most commercial games will not work.
-- No SID (no sound), no disk drive or tape, no joystick, no TOD clock, no CIA2 timers or NMI.
-- Colour is reduced to two levels; the display is redrawn per changed character cell.
-- Timing is approximate (about 50,000 cycles per 50 ms frame). Speed on the device is untested and may be slower than a real C64.
-- Without ROMs there is no BASIC; plain BASIC programs are refused in that mode, machine-code PRGs run.
-- Renode capture not yet run. `capture.py` is written but not executed; verification so far is the hosted build, clippy, lint and host tests. The earlier screenshots showed Shellchat rather than the app and were removed.
+- No sound.
+- Changes in the middle of a line take effect for the whole line. Open side borders, FLI pictures, and demos that count cycles will look wrong or fail.
+- Disks work through the KERNAL's LOAD and SAVE only. There is no disk drive processor and no serial bus: fast loaders, copy protection, and programs that read data files with OPEN do not work.
+- No tape signal (`.tap`), no cartridges, no memory expansion, no NTSC machine, no paddles or mouse.
+- Without ROMs there is no BASIC. Plain BASIC programs are refused with a sentence that says so. Machine code runs, with a small stand-in for the most used KERNAL routines.
+- LOAD and SAVE with a real KERNAL were tested only with a stand-in made for the tests, because no Commodore ROM was at hand. The same goes for commercial games: none has been tried.
+- Not tested on a real device.
 
 ## Testing
 
-`cd core && cargo test` runs the tests: per-instruction and flag tests for the 6502 (including decimal mode, stack, JMP indirect bug, BRK/RTI), every opcode's cycle count against the published table, ADC/SBC/CMP against a bit-by-bit adder for all inputs, CIA, VIC, keyboard, PRG parsing and import validation, boot/launch on the stub ROM, and the built-in programs (Snake is played, lost and won). The Klaus Dormann functional test is included but ignored by default; run it with `KLAUS_6502_BIN=/path/6502_functional_test.bin cargo test -- --ignored`.
+`cd core && cargo test` runs the tests: every instruction and its time, the chips, timers and collisions, all picture modes, disk and tape images, saved states, and the built-in programs, which are played by the tests. Broken files, damaged saved places and random programs are thrown at it by the thousand, and must never stop it. The Klaus Dormann functional test is not included and has not been run here. To run it: `KLAUS_6502_BIN=/path/6502_functional_test.bin cargo test -- --ignored`.
+
+`cargo run --release --example shots` takes pictures of a program on a computer.
 
 ## Building
 
@@ -75,12 +109,15 @@ bin/integrate --xous-root ~/xous-core --grade ~/Dev/precursor/precursor-c64
 ## Layout
 
 ```
-core/src/cpu.rs, cia.rs, vic.rs, memory.rs   chips and bus
-core/src/keyboard.rs, prg.rs, machine.rs     key matrix, PRG/import format, frame loop and launch
-core/src/rom_stub.rs                         original stand-in font and mini KERNAL
-core/src/programs.rs, core/programs/         the built-in programs, their source and assembler
-src/main.rs, app.rs, import.rs               GAM shell, screens, TCP import thread
-capture.py                                   Renode capture sequence (not yet run)
+core/src/cpu.rs, vic.rs, cia.rs, sid.rs, memory.rs   chips and bus
+core/src/machine.rs, kernal.rs, disk.rs, prg.rs      frames, KERNAL stand-in, disks and tapes, imports
+core/src/keyboard.rs, joystick.rs                    keys without releases
+core/src/tones.rs, paint.rs                          16 colours to one bit, and few rectangles
+core/src/state.rs, lz.rs, vault.rs                   saved places, packed and stored safely
+core/src/rom_stub.rs                                 original stand-in font and start screen
+core/src/programs.rs, core/programs/                 the built-in programs, their source and assembler
+src/main.rs, app.rs, import.rs                       GAM shell, screens, TCP import thread
+capture.py                                           Renode capture sequence (not yet run)
 ```
 
 ## Author

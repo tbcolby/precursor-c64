@@ -17,18 +17,17 @@ def run(ctl, outdir) -> int:
             failures += 1
 
     shot("01_menu.png")
-    ctl.inject_line("")                # Enter: Snake
+    ctl.inject_line("")                # Enter: Rooftops
     ctl.sleep(4.0)
-    shot("02_snake.png")
-    ctl.inject_string("d")             # any key starts it
+    ctl.inject_string(" ")             # Space starts it
     ctl.sleep(2.0)
-    shot("03_snake_moving.png")
-    ctl.timed_key("F4", after=1.0)     # back to the menu
-    ctl.timed_key("Down", after=0.5)
-    ctl.timed_key("Down", after=0.5)
-    ctl.inject_line("")                # Plasma
-    ctl.sleep(6.0)
-    shot("04_plasma.png")
-    ctl.timed_key("F4", after=1.0)     # back to the menu
+    shot("02_rooftops.png")
+    ctl.timed_key("F4", after=2.0)     # pause menu
+    shot("03_pause.png")
+    ctl.timed_key("Up", after=0.5)     # stays on the first line
+    for _ in range(12):
+        ctl.timed_key("Down", after=0.5)
+    ctl.inject_line("")                # back to the programs
+    ctl.sleep(3.0)
     ctl.timed_key("F4", after=1.0)     # leave the app
     return failures
