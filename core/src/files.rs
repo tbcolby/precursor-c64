@@ -21,6 +21,8 @@ enum Use {
     Read { data: Vec<u8>, at: usize },
     /// With the name it gets, and the kind of file.
     Write { name: Vec<u8>, kind: u8, data: Vec<u8> },
+    /// OPEN n,3: the screen.
+    Screen,
     /// Channel 15: what was sent, and the answer.
     Command { sent: Vec<u8>, at: usize },
 }
@@ -61,7 +63,21 @@ impl Files {
 
     pub fn reading(&self) -> bool { self.input.is_some() }
 
-    pub fn writing(&self) -> bool { self.output.is_some() }
+    /// Does the output go to a file, and not the screen by the long way?
+    pub fn writing(&self) -> bool {
+        self.output.is_some_and(|n| !self.open.iter().any(|c| c.number == n && matches!(c.file, Use::Screen)))
+    }
+
+    pub fn open_screen(&mut self, number: u8) -> Result<(), u8> {
+        if self.open.iter().any(|c| c.number == number) {
+            return Err(ALREADY_OPEN);
+        }
+        if self.open.len() >= MOST_OPEN {
+            return Err(TOO_MANY);
+        }
+        self.open.push(Channel { number, file: Use::Screen });
+        Ok(())
+    }
 
     fn channel(&mut self, n: Option<u8>) -> Option<&mut Channel> { self.open.iter_mut().find(|c| Some(c.number) == n) }
 
@@ -149,7 +165,7 @@ impl Files {
                 }
                 r
             }
-            Use::Write { .. } => (13, PAST),
+            Use::Write { .. } | Use::Screen => (13, PAST),
         }
     }
 

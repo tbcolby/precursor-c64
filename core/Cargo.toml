@@ -1,6 +1,6 @@
 [package]
 name = "c64-core"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Pure C64 emulation logic: 6502, CIA, VIC-II, bus, PRG loading. No Xous dependencies, unit-tested on the host"
 license = "Apache-2.0"

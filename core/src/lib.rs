@@ -11,12 +11,14 @@
 //! * [`xfer`], [`room`]: receiving a file from the network, and how much may be stored
 //! * [`vault`]: saves that survive being interrupted
 //! * [`sound`]: what comes out of the sound chip
+//! * [`basic`]: a BASIC of our own
 //! * [`pace`]: how much C64 time is due
 //! * [`programs`]: the built-in programs
 //! * [`inside`]: what is inside the machine, as text
 //! * [`rom_stub`], [`kernal`]: original stand-ins for the font and the KERNAL
 //!   (no Commodore ROMs inside)
 
+pub mod basic;
 pub mod calm;
 pub mod cia;
 pub mod cpu;

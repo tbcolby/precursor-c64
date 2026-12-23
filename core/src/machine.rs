@@ -1,6 +1,7 @@
 //! The whole machine: CPU + bus + key queue + joystick + disk, a frame loop,
 //! starting programs, and saving the state.
 
+use crate::basic::Basic;
 use crate::cpu::Cpu;
 use crate::disk::Disk;
 use crate::files::Files;
@@ -40,8 +41,6 @@ pub enum RomMode {
 #[derive(Debug, PartialEq, Eq)]
 pub enum LaunchError {
     Prg(PrgError),
-    /// A plain BASIC program (no `SYS` stub) needs the real BASIC ROM.
-    NeedsBasicRom,
 }
 
 /// What `launch_prg` did.
@@ -78,6 +77,7 @@ pub struct Machine {
     pub mode: RomMode,
     /// Where the real KERNAL's LOAD and SAVE go on.
     pub(crate) original: (u16, u16),
+    pub(crate) basic: Basic,
     pub frames: u64,
 }
 
@@ -133,6 +133,7 @@ impl Machine {
             files: Files::default(),
             mode,
             original,
+            basic: Basic::default(),
             frames: 0,
         };
         m.cold_reset();
@@ -250,6 +251,13 @@ impl Machine {
 
     /// Keys, joystick and RESTORE for the coming frame.
     fn input(&mut self) {
+        if self.mode == RomMode::Stub && self.at_editor() {
+            // Nobody but the prompt is reading: keys can come as fast as they are typed.
+            while self.bus.ram[0xC6] < 10 {
+                let Some(s) = self.keys.quick() else { break };
+                self.typed_key(s);
+            }
+        }
         self.apply_key_edge();
         let stick = self.joystick.tick();
         self.bus.joystick = [0; 2];
@@ -284,6 +292,9 @@ impl Machine {
     pub fn press_char(&mut self, ch: char) -> bool { keyboard::map_key(ch).map(|s| self.keys.push(s)).is_some() }
 
     pub fn press(&mut self, s: Stroke) { self.keys.push(s); }
+
+    #[cfg(test)]
+    pub(crate) fn keys_idle(&self) -> bool { self.keys.is_idle() && self.bus.ram[0xC6] == 0 }
 
     /// Queue a C64 function key, 1 to 8.
     pub fn press_function(&mut self, n: u8) -> bool { keyboard::function_key(n).map(|s| self.keys.push(s)).is_some() }
@@ -337,7 +348,7 @@ impl Machine {
     /// * Programs with a `SYS` line, without ROMs: jump to its target.
     /// * Machine code elsewhere: jump to where it was loaded, or through the
     ///   output vector if the program put its own address there to start itself.
-    /// * No ROMs, plain BASIC program: refused (`NeedsBasicRom`).
+    /// * No ROMs, plain BASIC program: run by our own BASIC.
     pub fn launch_prg(&mut self, file: &[u8]) -> Result<Launched, LaunchError> {
         use crate::cpu::MemAccess;
         let prg = Prg::parse(file).map_err(LaunchError::Prg)?;
@@ -347,12 +358,10 @@ impl Machine {
             Some((pokes, target)) if sys.is_none() => (pokes, Some(target)),
             _ => (Vec::new(), sys),
         };
-        if self.mode == RomMode::Stub && basic && sys.is_none() {
-            return Err(LaunchError::NeedsBasicRom);
-        }
         let booted = self.boot();
         if self.mode == RomMode::Stub {
-            // The words there are for when nothing runs.
+            // The words there are for when nothing runs, and so is the cursor.
+            self.cursor_off();
             self.bus.ram[0x400..0x7E8].fill(32);
         }
         let at = prg.load as usize;
@@ -361,7 +370,10 @@ impl Machine {
         for a in [0x2D, 0x2F, 0x31, 0xAE] {
             self.bus.ram[a..a + 2].copy_from_slice(&end.to_le_bytes());
         }
-        let how = if basic && booted && self.mode == RomMode::Real {
+        let how = if self.mode == RomMode::Stub && basic && sys.is_none() {
+            self.run_program(end);
+            Start::Run
+        } else if basic && booted && self.mode == RomMode::Real {
             self.type_into_buffer(b"RUN\r");
             Start::Run
         } else {
@@ -374,7 +386,7 @@ impl Machine {
             // A program that ends with RTS goes back to the prompt.
             let back = match self.mode {
                 RomMode::Real => BASIC_WARM_START,
-                RomMode::Stub => rom_stub::IDLE,
+                RomMode::Stub => crate::basic::READY,
             } - 1;
             self.push((back >> 8) as u8);
             self.push(back as u8);
@@ -406,7 +418,7 @@ impl Machine {
     }
 
     /// Has the program returned to the built-in prompt, with nothing left to do?
-    pub fn finished(&self) -> bool { self.mode == RomMode::Stub && self.cpu.pc == rom_stub::IDLE }
+    pub fn finished(&self) -> bool { self.at_ready() && !self.has_program() }
 
     /// Read a byte as the CPU would, without disturbing anything.
     pub fn peek(&self, addr: u16) -> u8 { self.bus.peek(addr) }
@@ -465,6 +477,7 @@ impl Machine {
         self.keys.clear();
         self.joystick.release();
         self.files = Files::default(); // open files aren't part of it
+        self.basic = Basic::default();
         if data.len() == own.len() { Ok(()) } else { Err(BROKEN) }
     }
 }
@@ -591,9 +604,9 @@ mod tests {
     }
 
     #[test]
-    fn plain_basic_needs_the_basic_rom() {
+    fn plain_basic_runs_without_roms() {
         let mut m = Machine::new();
-        assert_eq!(m.launch_prg(&basic_prg(20)), Err(LaunchError::NeedsBasicRom));
+        assert_eq!(m.launch_prg(&basic_prg(20)).unwrap().how, Start::Run);
     }
 
     #[test]
@@ -765,7 +778,7 @@ mod tests {
         }
         assert!((58..=61).contains(&m.bus.ram[0x500]), "60 a second: {}", m.bus.ram[0x500]);
         assert_eq!(m.bus.ram[0xA2].wrapping_sub(t), m.bus.ram[0x500]);
-        assert_eq!(m.cpu.sp, 0xFD, "the stack is level");
+        assert_eq!(m.cpu.sp, 0xF8, "the stack is level");
     }
 
     fn disk() -> Disk {

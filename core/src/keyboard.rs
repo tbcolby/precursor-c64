@@ -189,6 +189,9 @@ impl KeyQueue {
 
     pub fn is_idle(&self) -> bool { self.queue.is_empty() && self.down.is_none() }
 
+    /// The next stroke at once, if no key is down: for a prompt that waits for it.
+    pub fn quick(&mut self) -> Option<Stroke> { if self.down.is_none() { self.queue.pop_front() } else { None } }
+
     /// Advance one frame. The caller applies the returned edge to the matrix.
     pub fn tick(&mut self) -> Edge {
         if let Some((s, left)) = self.down {

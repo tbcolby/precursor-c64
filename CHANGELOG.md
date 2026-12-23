@@ -1,5 +1,19 @@
 # Changes
 
+## 0.3.0: A BASIC of our own
+
+- **The machine says READY, without anybody's ROM.** This BASIC was written from scratch, from how the language is documented to behave. Type a program, run it, stop it, change it, save it.
+- **The whole language:** numbers and texts, arrays, loops, subroutines, functions of your own, READ and DATA, INPUT and GET, files on the disk, PEEK, POKE, WAIT, SYS and USR. Words can be shortened as usual, `?` is PRINT. Programs lie in memory as documented, so BASIC programs written for the C64 run and look after themselves as they are used to.
+- **An editor on the screen:** go up with the arrows, change a line where it stands, press Enter. A line can have two rows, and in quotes the cursor keys and colours are written down for later.
+- **It says what is wrong.** "DIVIDED BY ZERO IN 40" on the C64's screen, and under it, in a sentence, what that means and what to do.
+- **F1 lists and F2 runs** at READY, ` stops.
+- **A disk with six short programs** to read and change: Guess, Waves, Piano, Ball, Tiles and Lander. What you save is on it the next time.
+- BASIC programs that you import run now. They were refused before.
+- About as fast as a C64: a thousand empty rounds of a loop take about a second. A running program is in a saved place like any other, down to the round of the loop.
+- RND gives other numbers than a C64 does, and the messages are in our own words, so a program that depends on either will notice.
+- Your own BASIC and KERNAL ROMs still take over if you import them.
+- Places saved with 0.1.0 and 0.2.0 open.
+
 ## 0.2.0: You can hear it
 
 - **The sound chip plays.** All three voices, the four waves and the ways they mix, ring and sync, and the filter, out of the loudspeaker or the headphones. "Sound" in the pause menu is off, quiet, normal or loud, and is remembered. A limiter keeps every program below a fixed level, and sound comes and goes softly.

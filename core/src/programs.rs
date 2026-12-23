@@ -73,6 +73,15 @@ pub struct Item {
 const IDS: [&str; 14] =
     ["snake", "maze", "plasma", "rain", "rooftops", "swarm", "raster", "dreadcastle", "gladsheim", "quattro", "2048", "teleporter", "trex", "tunebox"];
 
+/// The machine without a program: a BASIC to write one in.
+pub const BASIC: Item = Item {
+    id: "basic",
+    title: "BASIC",
+    by: "Tyler Colby",
+    line: "Type a program and run it. A BASIC of our own, with six short programs on its disk.",
+    kind: "study",
+};
+
 /// Everything built in, in the order of the menu.
 pub fn shelf() -> Vec<Item> {
     let item = |&i: &usize| {
@@ -80,7 +89,7 @@ pub fn shelf() -> Vec<Item> {
         let game = b.by.is_some() || b.best.is_some();
         Item { id: IDS[i], title: b.name, by: b.by.map_or("Tyler Colby", |b| b.author), line: b.about, kind: if game { "game" } else { "show" } }
     };
-    MENU.iter().chain(GAMES).map(item).collect()
+    core::iter::once(BASIC).chain(MENU.iter().chain(GAMES).map(item)).collect()
 }
 
 /// Which program an id names.
@@ -499,8 +508,9 @@ mod tests {
     #[test]
     fn the_shelf_has_every_program_once_under_its_own_id() {
         let shelf = shelf();
-        assert_eq!(shelf.len(), BUILTINS.len());
-        for i in &shelf {
+        assert_eq!(shelf.len(), BUILTINS.len() + 1);
+        assert!(super::find(shelf[0].id).is_none() && shelf[0].id == BASIC.id);
+        for i in &shelf[1..] {
             assert_eq!(BUILTINS[super::find(i.id).unwrap()].name, i.title);
             assert!(!i.line.is_empty() && matches!(i.kind, "game" | "show" | "study"));
         }

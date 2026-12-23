@@ -2,7 +2,7 @@
 
 A Commodore 64 emulator for [Precursor](https://precursor.dev), built on `precursor-appkit`. It runs PAL machines at full speed on Precursor's one-bit display: sprites, raster interrupts, smooth scrolling, all the picture modes, joysticks, sound, disk images and saved states. It works line by line, not cycle by cycle, so programs that count single cycles will not look right.
 
-Eight original programs and six games by other people are built in and run straight away. No Commodore ROMs are included: there is no BASIC until you supply your own ROM images (see Importing).
+Eight original programs, a BASIC and six games by other people are built in and run straight away. No Commodore ROMs are included. The BASIC was written for this app, from the documented behaviour of the language.
 
 Not tested on a real device, and nobody has heard its sound on one. The speeds below were measured on an emulated Precursor with version 0.1.0, before there was sound.
 
@@ -20,6 +20,25 @@ Not tested on a real device, and nobody has heard its sound on one. The speeds b
 | Rain | Letters falling down forty columns |
 
 Their 6502 source is in `core/programs`, with the small assembler that turns it into the `.prg` files (`python3 core/programs/build.py`). They run without any ROMs.
+
+## BASIC
+
+"BASIC" on the menu starts the machine without a program. Type a line and press Enter: one with a number becomes part of the program, one without is done at once.
+
+```
+10 PRINT "HELLO ";
+20 GOTO 10
+RUN
+```
+
+` stops it, CONT goes on. F1 lists the program and F2 runs it. To change a line, go up to it with the arrows, type over it and press Enter. F4 has the keys that Precursor's keyboard lacks, and "Programs on this disk".
+
+- **Words:** END STOP NEW RUN CONT CLR LIST, LET DIM DEF FN, IF THEN GOTO GOSUB RETURN ON FOR TO STEP NEXT, PRINT TAB SPC INPUT GET, READ DATA RESTORE REM, LOAD SAVE VERIFY OPEN CLOSE CMD PRINT# INPUT# GET#, POKE PEEK WAIT SYS USR, SGN INT ABS SQR RND SIN COS TAN ATN LOG EXP, LEN LEFT$ RIGHT$ MID$ CHR$ ASC STR$ VAL, FRE POS, AND OR NOT, and TI, TI$ and ST.
+- **Files:** LOAD and SAVE without a device mean the disk, number 8. There is no tape. `LOAD "$",8` and then LIST show what is on it. `SAVE "@:NAME",8` replaces a file.
+- **When something is wrong** the C64's screen has it in a few words, and the space below in a sentence.
+- **Different from a C64's BASIC:** the words of the messages, the numbers that RND picks, and machine code that jumps into the middle of the ROM, which only works at the most used places (reading a number or a text after SYS, CHRGET, back to READY or to a running program). Times are close, not equal.
+
+The six programs on the disk are in `core/programs/basic`. What you save is kept beside them.
 
 ## Games by others
 
@@ -135,7 +154,7 @@ The storage can't be asked how full it is, and when it runs out of prepared spac
 - Changes in the middle of a line take effect for the whole line. Open side borders, FLI pictures, and demos that count cycles will look wrong or fail.
 - Disks work through the KERNAL only: LOAD, SAVE, and without ROMs also OPEN, reading, writing and closing files, and deleting them through channel 15. There is no disk drive processor and no serial bus, so fast loaders and copy protection do not work. With your own ROMs, OPEN does not reach the disk.
 - No tape signal (`.tap`), no cartridges, no memory expansion, no NTSC machine (a few American games need one and stop on this one), no paddles or mouse.
-- Without ROMs there is no BASIC. Plain BASIC programs are refused with a sentence that says so, except small loaders that only have POKE, REM and SYS. Machine code runs, with a small stand-in for the most used KERNAL routines.
+- Without your ROMs there is our own BASIC (see above) and a small stand-in for the most used KERNAL routines. A file that a program has open isn't part of a saved place.
 - LOAD and SAVE with a real KERNAL were tested only with a stand-in made for the tests, because no Commodore ROM was at hand. The same goes for commercial games: none has been tried.
 - Not tested on a real device.
 
@@ -164,6 +183,7 @@ core/src/state.rs, lz.rs, vault.rs                   saved places, packed and st
 core/src/sound.rs, src/sound.rs                      from the sound chip to samples, and to the loudspeaker
 core/src/inside.rs, pace.rs                          what the chips are doing, how much time is due
 core/src/rom_stub.rs                                 original stand-in font and start screen
+core/src/basic/, core/programs/basic/                the BASIC: words, numbers, memory, messages; its disk
 core/src/programs.rs, core/programs/                 the built-in programs, their source and assembler
 core/src/files.rs, calm.rs                          files opened by programs, no flashing
 core/games/                                          the games by others with their licences

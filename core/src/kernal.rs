@@ -7,10 +7,11 @@
 //! left as it is, except that LOAD and SAVE stop the CPU in the same way, so
 //! device 8 can be a disk image.
 
+use crate::basic;
 use crate::disk::DiskError;
 use crate::files;
 use crate::machine::{Machine, RomMode};
-use crate::rom_stub::{ascii_to_petscii_screen, petscii_to_screen, IDLE, LINES};
+use crate::rom_stub::{petscii_to_screen, IDLE, LINES};
 
 /// Opcode that stops the CPU.
 pub const STOP: u8 = 0x02;
@@ -33,13 +34,13 @@ const SHIFTED: &[u8; 64] = b"\x94\x8D\x9D\x8C\x89\x8A\x8B\x91#\xD7\xC1$\xDA\xD3\
 const COLOURS: [u8; 16] = [144, 5, 28, 159, 156, 30, 31, 158, 129, 149, 150, 151, 152, 153, 154, 155];
 
 impl Machine {
-    fn ram(&mut self, a: usize) -> &mut u8 { &mut self.bus.ram[a & 0xFFFF] }
+    pub(crate) fn ram(&mut self, a: usize) -> &mut u8 { &mut self.bus.ram[a & 0xFFFF] }
 
-    fn word(&self, a: usize) -> u16 { u16::from_le_bytes([self.bus.ram[a], self.bus.ram[a + 1]]) }
+    pub(crate) fn word(&self, a: usize) -> u16 { u16::from_le_bytes([self.bus.ram[a & 0xFFFF], self.bus.ram[(a + 1) & 0xFFFF]]) }
 
-    fn set_word(&mut self, a: usize, v: u16) { self.bus.ram[a..a + 2].copy_from_slice(&v.to_le_bytes()); }
+    pub(crate) fn set_word(&mut self, a: usize, v: u16) { self.bus.ram[a..a + 2].copy_from_slice(&v.to_le_bytes()); }
 
-    fn poke(&mut self, a: u16, v: u8) {
+    pub(crate) fn poke(&mut self, a: u16, v: u8) {
         use crate::cpu::MemAccess;
         self.bus.write(a, v, self.cpu.clock);
     }
@@ -198,6 +199,7 @@ impl Machine {
                 if pc == 0xEA31 {
                     self.cpu.clock += 200;
                     self.count_jiffy();
+                    self.blink();
                 }
                 if matches!(pc, 0xEA31 | 0xEA7B) {
                     self.scan_keys();
@@ -215,10 +217,61 @@ impl Machine {
                 }
                 return true;
             }
-            // Back to BASIC, or a restart: the program is over.
-            0xFCE2 | 0xFE66 | 0xA474 | 0xA7AE | 0xE386 | 0xE37B | 0xE39A | 0xA483 => {
+            IDLE | basic::ASK => {
+                self.edit(pc);
+                return true;
+            }
+            basic::RUN_ON | basic::LISTING | basic::READY | basic::SYS_BACK | basic::SYS_USR => {
+                self.cpu.clock -= 30; // it keeps its own time
+                self.basic_trap(pc);
+                return true;
+            }
+            0xE386 | 0xE37B | 0xE39A | 0xA483 => {
+                self.cpu.pc = basic::READY;
+                return true;
+            }
+            // A restart.
+            0xFCE2 => {
                 self.stub_start();
                 return true;
+            }
+            // RUN/STOP and RESTORE: back to the prompt, with the program still there.
+            0xFE66 => {
+                self.chips();
+                self.vectors();
+                self.vic_defaults();
+                *self.ram(0x286) = 14;
+                self.clear_screen();
+                self.cpu.p &= !I;
+                self.cpu.pc = basic::READY;
+                return true;
+            }
+            // What a routine called with SYS uses to read more after it.
+            0xAD8A | 0xAD9E | 0xAEF7 | 0xAEFA | 0xAEFD | 0xAEFF | 0xB391 | 0xB79B | 0xB79E | 0xB7EB | 0xB7F7 => {
+                if !self.help(pc) {
+                    return true;
+                }
+            }
+            // CLR and back to the first line, before a jump to $A7AE.
+            0xA659 | 0xA68E => {
+                if pc == 0xA659 {
+                    self.basic_clear();
+                }
+                let start = self.word(0x2B).wrapping_sub(1);
+                self.set_word(0x7A, start);
+                self.bus.ram[0x39..0x3B].fill(0);
+            }
+            // CHRGET and CHRGOT.
+            0xE3A2 | 0xE3A5 => {
+                let mut at = self.word(0x7A).wrapping_add((pc == 0xE3A2) as u16);
+                while self.bus.peek(at) == b' ' {
+                    at = at.wrapping_add(1);
+                }
+                self.set_word(0x7A, at);
+                let c = self.bus.peek(at);
+                self.answer(c);
+                self.flag(Z, c == 0 || c == b':');
+                self.flag(C, !c.is_ascii_digit());
             }
             0xFFCF | 0xF157 | 0xFFE4 | 0xF13E if self.files.reading() => {
                 let (b, status) = self.files.read();
@@ -366,6 +419,17 @@ impl Machine {
 
     fn pointers(&mut self) {
         self.set_word(0x2B, 0x0801);
+        self.bus.ram[0x800..0x803].fill(0);
+        for a in [0x2D, 0x2F, 0x31] {
+            self.set_word(a, 0x0803);
+        }
+        self.set_word(0x33, 0xA000);
+        self.set_word(0x41, 0x0800);
+        self.bus.ram[0x311..0x313].copy_from_slice(&[0, 0]);
+        *self.ram(0x310) = 0x4C;
+        *self.ram(0x3A) = 0xFF;
+        *self.ram(0x8F) = 0x37; // the dice
+        self.chrget();
         self.set_word(0x37, 0xA000);
         self.set_word(0x281, 0x0800);
         self.set_word(0x283, 0xA000);
@@ -400,6 +464,7 @@ impl Machine {
     /// What a C64 without ROMs starts with: everything set up as the KERNAL
     /// would leave it, a word of explanation, and a loop that does nothing.
     pub(crate) fn stub_start(&mut self) {
+        let now = self.cpu.clock;
         self.cpu.p = 0x20 | I;
         self.cpu.sp = 0xFF;
         self.chips();
@@ -409,18 +474,14 @@ impl Machine {
         self.pointers();
         self.vectors();
         self.vic_defaults();
-        *self.ram(0x286) = 13;
+        *self.ram(0x286) = 14;
         self.clear_screen();
-        self.poke(0xD020, 0);
-        self.poke(0xD021, 0);
-        for (y, l) in LINES.iter().enumerate() {
-            for (x, c) in l.bytes().enumerate() {
-                *self.ram(0x400 + y * 40 + x) = ascii_to_petscii_screen(c);
-            }
+        for l in LINES {
+            self.say(l);
+            self.print(13);
         }
-        self.locate(14, 0);
-        self.cpu.p &= !I;
-        self.cpu.pc = IDLE;
+        self.basic_start();
+        self.cpu.clock = now; // nobody has to wait for the start screen
     }
 
     fn count_jiffy(&mut self) {
@@ -455,7 +516,7 @@ impl Machine {
         }
     }
 
-    fn next_key(&mut self) -> u8 {
+    pub(crate) fn next_key(&mut self) -> u8 {
         let c = self.bus.ram[0x277];
         self.bus.ram.copy_within(0x278..0x281, 0x277);
         let n = &mut self.bus.ram[0xC6];
@@ -481,6 +542,7 @@ impl Machine {
             *self.ram(page + i) = 32;
             self.bus.vic.color_ram[i] = colour;
         }
+        (0..25).for_each(|r| self.link(r, false));
         self.cpu.clock += 14_000;
         self.locate(0, 0);
     }
@@ -492,18 +554,58 @@ impl Machine {
             self.bus.ram[page + 960..page + 1000].fill(32);
         }
         self.bus.vic.color_ram.copy_within(40..1000, 0);
+        for r in 0..24 {
+            let on = r > 0 && self.goes_on(r + 1);
+            self.link(r, on);
+        }
+        self.link(24, false);
         self.cpu.clock += 14_000;
     }
 
+    /// Is this row the rest of the line above? The table at $D9 says so: the page
+    /// of each row, with the top bit where a line begins.
+    fn goes_on(&self, row: usize) -> bool {
+        (1..25).contains(&row) && self.bus.ram[0xD9 + row] == ((self.screen_page() + row * 40) >> 8) as u8
+    }
+
+    fn link(&mut self, row: usize, on: bool) {
+        let page = ((self.screen_page() + row * 40) >> 8) as u8;
+        *self.ram(0xD9 + row) = if on { page & 0x7F } else { page | 0x80 };
+    }
+
+    /// The rows of the line that the cursor is on.
+    fn line_rows(&self) -> (usize, usize) {
+        let row = self.bus.ram[0xD6].min(24) as usize;
+        let first = if self.goes_on(row) { row - 1 } else { row };
+        (first, if self.goes_on(first + 1) { first + 1 } else { first })
+    }
+
+    /// One PETSCII character's place on the screen: its code there.
+    fn screen_code(&self, c: u8) -> u8 {
+        match c {
+            // Codes that do something, seen as reversed letters in quotes.
+            0..=31 => c | 0x80,
+            128..=159 => c.wrapping_add(64),
+            _ => petscii_to_screen(c) | self.bus.ram[0xC7] & 0x80,
+        }
+    }
+
     /// Print one PETSCII character at the cursor.
-    fn print(&mut self, c: u8) {
+    pub(crate) fn print(&mut self, c: u8) {
         let (mut row, mut col) = (self.bus.ram[0xD6].min(24) as i32, self.bus.ram[0xD3] as i32 % 40);
         self.cpu.clock += 700; // about what the real one takes, and some programs rely on it
+        let quoted = self.bus.ram[0xD4] & 1 != 0;
         let mut put = None;
+        // After a quote, what would move the cursor or change a colour is written down instead.
+        let shown = quoted && c & 0x60 == 0 && !matches!(c, 13 | 141 | 20) || self.bus.ram[0xD8] > 0 && c & 0x60 == 0 && !matches!(c, 13 | 141 | 148);
+        if c == b'"' {
+            *self.ram(0xD4) = !quoted as u8;
+        }
         match c {
+            _ if shown => put = Some((self.screen_code(c), 1)),
             13 | 141 => {
-                (row, col) = (row + 1, 0);
-                *self.ram(0xC7) = 0;
+                (row, col) = (self.line_rows().1 as i32 + 1, 0);
+                (*self.ram(0xC7), *self.ram(0xD4), *self.ram(0xD8)) = (0, 0, 0);
             }
             17 => row += 1,
             145 => row = (row - 1).max(0),
@@ -520,11 +622,11 @@ impl Machine {
                 let v = self.bus.vic.registers[0x18] & !2 | if c == 14 { 2 } else { 0 };
                 self.poke(0xD018, v);
             }
-            20 if col + row > 0 => {
-                col -= 1;
-                put = Some((32, 0));
+            20 | 148 => {
+                self.squeeze(c == 148);
+                return;
             }
-            32..=127 | 160..=255 => put = Some((petscii_to_screen(c) | self.bus.ram[0xC7] & 0x80, 1)),
+            32..=127 | 160..=255 => put = Some((self.screen_code(c), 1)),
             _ => {
                 if let Some(i) = COLOURS.iter().position(|&k| k == c) {
                     *self.ram(0x286) = i as u8;
@@ -538,15 +640,194 @@ impl Machine {
             let at = (row * 40 + col) as usize;
             *self.ram(self.screen_page() + at) = s;
             self.bus.vic.color_ram[at] = self.bus.ram[0x286] & 15;
+            *self.ram(0xD8) = self.bus.ram[0xD8].saturating_sub(1);
             col += step;
         }
+        let mut wrapped = false;
         if col > 39 {
+            wrapped = put.is_some();
             (row, col) = (row + 1, 0);
         }
         if row > 24 {
             self.scroll();
             row = 24;
         }
+        if wrapped {
+            // A line can have two rows.
+            let on = !self.goes_on(row as usize - 1);
+            self.link(row as usize, on);
+        }
         self.locate(row as u8, col as u8);
     }
+
+    /// INST and DEL: the rest of the line moves right or left.
+    fn squeeze(&mut self, open: bool) {
+        let (first, last) = self.line_rows();
+        let at = self.bus.ram[0xD6].min(24) as usize * 40 + self.bus.ram[0xD3] as usize % 40;
+        let (from, end) = (first * 40, last * 40 + 40);
+        let page = self.screen_page();
+        let r = &mut self.bus.ram;
+        if open {
+            if r[page + end - 1] & 0x7F != 32 {
+                return; // full
+            }
+            r.copy_within(page + at..page + end - 1, page + at + 1);
+            self.bus.vic.color_ram.copy_within(at..end - 1, at + 1);
+            self.bus.ram[page + at] = 32;
+            *self.ram(0xD8) = self.bus.ram[0xD8].saturating_add(1);
+        } else if at > 0 {
+            let to = at - 1;
+            if at > from {
+                r.copy_within(page + at..page + end, page + to);
+                self.bus.vic.color_ram.copy_within(at..end, to);
+                self.bus.ram[page + end - 1] = 32;
+            } else {
+                r[page + to] = 32;
+            }
+            self.locate((to / 40) as u8, (to % 40) as u8);
+        }
+    }
+
+    // ---- the prompt ----------------------------------------------------------
+
+    /// A key goes straight into the buffer, for a prompt.
+    pub(crate) fn typed_key(&mut self, s: crate::keyboard::Stroke) {
+        let i = s.pos.col as usize * 8 + s.pos.row as usize;
+        let c = if s.shift { SHIFTED[i & 63] } else { KEYS[i & 63] };
+        let n = self.bus.ram[0xC6] as usize;
+        if c != 0 && n < 10 {
+            *self.ram(0x277 + n) = c;
+            *self.ram(0xC6) = n as u8 + 1;
+        }
+    }
+
+    /// Wait for keys at the prompt, or for INPUT, and act on one.
+    fn edit(&mut self, pc: u16) {
+        self.cpu.pc = pc;
+        let input = pc == basic::ASK;
+        self.scan_if_masked();
+        if self.bus.ram[0xC6] == 0 {
+            *self.ram(0xCC) = 0; // the cursor blinks
+            self.cpu.clock += self.quiet_for(400);
+            return;
+        }
+        self.cursor_off();
+        let c = self.next_key();
+        match c {
+            3 if input => self.answered(None),
+            13 => {
+                let line = self.line_on_screen(input);
+                self.print(13);
+                if input { self.answered(Some(line)) } else { self.typed(line) }
+            }
+            _ => {
+                // A row that is written past its end takes the next one, and
+                // what is there makes room.
+                let (row, col) = (self.bus.ram[0xD6].min(24) as usize, self.bus.ram[0xD3] % 40);
+                let writes = c & 0x60 != 0;
+                if col == 39 && writes && row < 24 && !self.goes_on(row) && !self.goes_on(row + 1) {
+                    self.open_row(row + 1);
+                }
+                self.print(c);
+            }
+        }
+    }
+
+    /// Cycles until a chip may do something, up to `most`: to skip in one step.
+    pub(crate) fn quiet_for(&self, most: i32) -> i32 {
+        use crate::cpu::MemAccess;
+        (self.bus.limit() - self.cpu.clock).clamp(8, most)
+    }
+
+    /// An empty row here; those below go down, and the last one is lost.
+    fn open_row(&mut self, row: usize) {
+        let page = self.screen_page();
+        if self.bus.ram[page + row * 40..page + row * 40 + 40].iter().all(|&c| c == 32) {
+            return;
+        }
+        self.bus.ram.copy_within(page + row * 40..page + 960, page + row * 40 + 40);
+        self.bus.vic.color_ram.copy_within(row * 40..960, row * 40 + 40);
+        self.bus.ram[page + row * 40..page + row * 40 + 40].fill(32);
+        for r in (row + 1..25).rev() {
+            let on = self.goes_on(r - 1);
+            self.link(r, on);
+        }
+        self.link(row, false);
+        self.cpu.clock += 14_000;
+    }
+
+    /// What the cursor's line says, as PETSCII. For INPUT, from where it asked.
+    fn line_on_screen(&mut self, input: bool) -> Vec<u8> {
+        let (first, last) = self.line_rows();
+        let mut from = first * 40;
+        if input {
+            let asked = self.bus.ram[0xC9] as usize * 40 + self.bus.ram[0xCA] as usize;
+            if (from..last * 40 + 40).contains(&asked) {
+                from = asked;
+            }
+        }
+        let page = self.screen_page();
+        let mut quoted = false;
+        let mut line: Vec<u8> = (from..last * 40 + 40)
+            .map(|i| {
+                let s = self.bus.ram[page + i];
+                let c = s & 0x7F;
+                if c == 34 {
+                    quoted = !quoted;
+                }
+                match (c, s & 0x80 != 0 && quoted) {
+                    (0..=31, true) => c,
+                    (64..=95, true) => c + 64,
+                    (0..=31, _) => c + 64,
+                    (32..=63, _) => c,
+                    (94, _) => 255,
+                    (64..=95, _) => c + 128,
+                    (_, _) => c + 64,
+                }
+            })
+            .collect();
+        while line.last() == Some(&b' ') {
+            line.pop();
+        }
+        line
+    }
+
+    fn cursor_at(&self) -> usize { self.bus.ram[0xD6].min(24) as usize * 40 + self.bus.ram[0xD3] as usize % 40 }
+
+    /// Called by the interrupt: a block that blinks where the next letter goes.
+    fn blink(&mut self) {
+        if self.bus.ram[0xCC] != 0 {
+            return;
+        }
+        let left = self.bus.ram[0xCD].wrapping_sub(1);
+        *self.ram(0xCD) = left;
+        if left == 0 || left > 20 {
+            *self.ram(0xCD) = 20;
+            let at = self.screen_page() + self.cursor_at();
+            if self.bus.ram[0xCF] == 0 {
+                *self.ram(0xCE) = self.bus.ram[at];
+            }
+            *self.ram(at) ^= 0x80;
+            *self.ram(0xCF) ^= 1;
+        }
+    }
+
+    pub(crate) fn cursor_off(&mut self) {
+        if self.bus.ram[0xCC] == 0 && self.bus.ram[0xCF] != 0 {
+            let at = self.screen_page() + self.cursor_at();
+            *self.ram(at) = self.bus.ram[0xCE];
+        }
+        (*self.ram(0xCF), *self.ram(0xCC), *self.ram(0xCD)) = (0, 1, 1);
+    }
+
+    /// CHRGET, which programs call at $73: ours, a jump there and back. What it
+    /// reads is at $7A, which has to be inside an instruction: that is documented.
+    fn chrget(&mut self) {
+        let [a, b] = [0xE3A2u16, 0xE3A5].map(u16::to_le_bytes);
+        self.bus.ram[0x73..0x80].copy_from_slice(&[0x4C, a[0], a[1], 0, 0, 0, 0xAD, 0, 2, 0x4C, b[0], b[1], 0]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
 }

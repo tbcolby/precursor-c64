@@ -17,7 +17,7 @@ fn saves() -> Vec<(String, Vec<u8>)> {
 /// Each was saved in the first night of Rooftops, 200 pictures after the start.
 #[test]
 fn places_saved_by_every_release_go_on() {
-    let all = saves();
+    let all: Vec<_> = saves().into_iter().filter(|(n, _)| !n.contains('-')).collect();
     let version = env!("CARGO_PKG_VERSION");
     assert!(all.iter().any(|(n, _)| n == "0.1.0"), "{version}");
     for (name, state) in all {
@@ -48,5 +48,25 @@ fn places_saved_by_every_release_go_on() {
         n.load_state(&again).unwrap();
         (0..50).for_each(|_| { m.frame(); n.frame() });
         assert!(m.bus.ram == n.bus.ram, "{name}");
+    }
+}
+
+/// Saved while a BASIC program was in the middle of its loops, 60 pictures after the start.
+#[test]
+fn a_basic_program_goes_on_in_its_loops() {
+    let all: Vec<_> = saves().into_iter().filter(|(n, _)| n.ends_with("-basic")).collect();
+    assert!(!all.is_empty());
+    for (name, state) in all {
+        let mut m = Machine::new();
+        m.load_state(&state).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(!m.at_editor());
+        for _ in 0..3000 {
+            m.frame();
+            if m.at_editor() {
+                break;
+            }
+        }
+        let text: Vec<u8> = m.bus.ram[0x400..0x428].iter().map(|&c| if c < 27 { c + 64 } else { c }).collect();
+        assert_eq!(String::from_utf8_lossy(&text).trim_end(), "KEPT 80200", "{name}");
     }
 }

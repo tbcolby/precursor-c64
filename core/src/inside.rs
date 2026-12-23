@@ -95,9 +95,16 @@ pub fn report(m: &Machine, program: &str, held: bool) -> String {
     let mut at = c.pc;
     let mut lines = Vec::new();
     for _ in 0..8 {
-        let (text, len) = instruction(at, |a| m.peek(a));
+        let (mut text, len) = instruction(at, |a| m.peek(a));
+        let ours = text == "JAM" && m.is_stand_in(at);
+        if ours {
+            text = m.stand_in(at).into();
+        }
         lines.push(format!("{{\"at\":\"{at:04X}\",\"text\":{}}}", quoted(&text)));
         at = at.wrapping_add(len);
+        if ours {
+            break;
+        }
     }
     let flags: String = "NV-BDIZC".chars().enumerate().map(|(i, f)| if c.p & 0x80 >> i != 0 { f } else { f.to_ascii_lowercase() }).collect();
     let voices = list(0..3, |n| {
@@ -162,7 +169,7 @@ pub fn note(hz: f32) -> String {
     if !(16.0..5000.0).contains(&hz) {
         return String::new();
     }
-    let n = (12.0 * (hz / 440.0).log2()).round() as i32 + 57;
+    let n = crate::basic::float::semitones(hz as f64) + 57;
     format!("{}{}", NAMES[n.rem_euclid(12) as usize], n.div_euclid(12))
 }
 

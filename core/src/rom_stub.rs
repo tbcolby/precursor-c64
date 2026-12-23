@@ -2,34 +2,26 @@
 //! Commodore ROMs: an 8x8 font for the PETSCII screen codes and an image for
 //! the KERNAL's place that has nothing in it but the interrupt vectors and an
 //! opcode that stops the CPU. `kernal.rs` does the documented routines when the
-//! CPU stops at them. There is no BASIC. No Commodore code or data is included.
+//! CPU stops at them. BASIC is
+//! in `basic`. No Commodore code or data is included.
 
 use crate::kernal::STOP;
 
-/// Where the CPU waits when nothing is running.
+/// Where the CPU waits when nothing is running, for keys.
 pub const IDLE: u16 = 0xE5CD;
 
-/// The start screen.
-pub(crate) const LINES: [&str; 11] = [
+/// The start screen: BASIC's READY comes after it.
+pub(crate) const LINES: [&str; 5] = [
     "",
-    "        C64 WITHOUT ITS ROMS",
+    "     A BASIC FOR THE COMMODORE 64",
     "",
-    " THE BUILT-IN PROGRAMS RUN AS THEY ARE,",
-    " AND SO DO MOST GAMES IN MACHINE CODE.",
+    "      38911 BYTES FOR YOUR IDEAS",
     "",
-    " BASIC NEEDS THE C64'S OWN ROM FILES.",
-    " IF YOU HAVE THEM, PICK IMPORT ON THE",
-    " MENU.",
-    "",
-    " F4 OPENS THE MENU.",
 ];
 
 /// An 8 KB image for $E000-$FFFF.
 pub(crate) fn kernal() -> Vec<u8> {
     let mut k = vec![STOP; 8192];
-    let [lo, hi] = IDLE.to_le_bytes();
-    let o = IDLE as usize - 0xE000;
-    k[o..o + 3].copy_from_slice(&[0x4C, lo, hi]); // JMP to itself
     k[0x1FFA..].copy_from_slice(&[0x43, 0xFE, 0xE2, 0xFC, 0x48, 0xFF]);
     k
 }

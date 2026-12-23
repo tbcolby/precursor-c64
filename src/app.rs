@@ -3,6 +3,7 @@
 
 use std::cell::Cell;
 
+use c64_core::basic::{samples, Trouble};
 use c64_core::disk::{Disk, DiskError, Entry};
 use c64_core::inside::{self, Glance};
 use c64_core::joystick::{Feel, FIRE};
@@ -289,6 +290,8 @@ pub struct App {
     foreground: bool,
     /// The ending is on the screen.
     over_shown: bool,
+    /// The trouble that BASIC had, as it is on the screen.
+    told: Option<(Trouble, Option<u16>)>,
     /// Where the sound goes, how loud, and whom to tell when it starts or stops.
     speaker: Speaker,
     loud: Loud,
@@ -349,6 +352,7 @@ impl App {
             pending: false,
             foreground: true,
             over_shown: false,
+            told: None,
             speaker: Speaker::default(),
             loud: Loud::Normal,
             playing: false,
@@ -476,7 +480,11 @@ impl App {
     /// Run a built-in program at once, whatever is on the screen.
     #[allow(dead_code)]
     pub fn start(&mut self, id: &str) -> bool {
-        let Some(i) = programs::find(id) else { return false };
+        let item = match programs::find(id) {
+            Some(i) => Item::Builtin(i),
+            None if id == programs::BASIC.id => Item::Prompt,
+            None => return false,
+        };
         if self.mode == Mode::Importing {
             self.importer.disarm();
         }
@@ -484,7 +492,7 @@ impl App {
             self.stop_running();
         }
         (self.mode, self.overlay, self.games_open) = (Mode::Menu, Overlay::None, false);
-        self.start_running(Item::Builtin(i));
+        self.start_running(item);
         self.draw(true);
         self.mode == Mode::Running
     }
@@ -556,10 +564,10 @@ impl App {
         }
         v.extend(self.last.map(|_| Item::Continue));
         v.extend(MENU.iter().map(|&i| Item::Builtin(i)));
-        v.insert(v.len() - MENU.len() + OWN_GAMES, Item::Games);
+        let at = v.len() - MENU.len() + OWN_GAMES;
+        v.splice(at..at, [Item::Games, Item::Prompt]);
         v.extend((0..self.game_list.len()).map(Item::Imported));
         v.push(Item::Import);
-        v.push(Item::Prompt);
         v
     }
 
@@ -572,8 +580,7 @@ impl App {
         match item {
             Item::Builtin(i) => BUILTINS.get(i).map(|b| b.name),
             Item::Imported(i) => self.game_list.get(i).map(|s| s.as_str()),
-            Item::Prompt if self.has_roms => Some("BASIC"),
-            Item::Prompt => Some("Commodore 64"),
+            Item::Prompt => Some("BASIC"),
             _ => None,
         }
     }
@@ -586,7 +593,6 @@ impl App {
                 Item::Games => "Games by others".into(),
                 Item::Credits => "Who made these, and the licences".into(),
                 Item::Back => "Back to the programs".into(),
-                Item::Prompt if !self.has_roms => "Start without a program".into(),
                 Item::Continue => format!("Go on with {}", self.last.and_then(|l| self.name(l)).unwrap_or("the last one")),
                 i => self.name(i).unwrap_or_default().to_string(),
             })
@@ -612,7 +618,7 @@ impl App {
             Item::Imported(_) => "You imported this. d deletes it.".into(),
             Item::Import => format!("Send a .prg, .t64 or .d64 file from a computer on the same network (port {}).", import::PORT),
             Item::Prompt if self.has_roms => "The C64 as it starts, with your BASIC and KERNAL.".into(),
-            Item::Prompt => "The C64's own BASIC isn't included. Import your ROM files to use it.".into(),
+            Item::Prompt => "Type a program and run it. This BASIC was written for this app, and there are six short programs on its disk.".into(),
             Item::Continue => "From where it was when you left it.".into(),
         }
     }
@@ -817,6 +823,13 @@ impl App {
                 d.apply(&c);
             }
         }
+        if item == Item::Prompt && self.roomy {
+            let mut d = samples::disk();
+            if let Some(c) = vault::load(&self.kept(), &format!("_disk.{}", self.tag(item))) {
+                d.apply(&c);
+            }
+            machine.disk = Some(d);
+        }
         let mut data = Some(data);
         if matches!(item, Item::Imported(_)) && data.as_ref().is_some_and(|d| file_kind(d) == FileKind::Disk) {
             if !self.roomy {
@@ -884,7 +897,7 @@ impl App {
     fn launch(&mut self, name: &str, data: &[u8]) {
         self.played = 0;
         let Some(machine) = self.machine.as_mut() else { return };
-        if self.running == Item::Prompt || data.is_empty() {
+        if data.is_empty() {
             machine.boot();
             self.status = "Type a line and press Enter.".into();
         } else {
@@ -895,15 +908,6 @@ impl App {
                         (Start::Jump(a), _, _) => format!("Started at ${a:04X}."),
                         (Start::Run, _, _) => "Started with RUN.".into(),
                     };
-                }
-                Err(LaunchError::NeedsBasicRom) => {
-                    return self.fail(
-                        format!("{name} needs BASIC"),
-                        "This program is written in BASIC, and the C64's BASIC isn't included with this app.\n\n\
-                         If you have the C64's ROM files, import them under the names rom:basic and rom:kernal. \
-                         Then it will run.\n\nPrograms in machine code run without them."
-                            .into(),
-                    )
                 }
                 Err(LaunchError::Prg(e)) => return self.fail(format!("Can't run {name}"), e.text()),
             }
@@ -940,7 +944,10 @@ impl App {
     /// Settings that the machine has to know.
     fn apply(&mut self) {
         let style = self.style_now();
-        let crisp = matches!(self.running, Item::Builtin(i) if BUILTINS[i].by.is_none());
+        let crisp = match self.running {
+            Item::Builtin(i) => BUILTINS[i].by.is_none(),
+            item => item == Item::Prompt,
+        };
         let fire = self.by().map_or(FIRE, |b| b.fire);
         let Some(m) = self.machine.as_mut() else { return };
         m.port = self.stick.port();
@@ -1048,7 +1055,8 @@ impl App {
         let arrows = self.by().and_then(|b| b.arrows).unwrap_or(['\u{2191}', '\u{2193}', '\u{2190}', '\u{2192}']);
         let Some(m) = self.machine.as_mut() else { return };
         // Backspace is the C64's DEL key here, so only F4 leaves this screen.
-        let stick = self.stick != Stick::Keys;
+        // A line is typed with Space and arrows, whatever the program before it read.
+        let stick = self.stick != Stick::Keys && !m.at_editor();
         let arrow = |c: char, d: u8| if stick { Err(d) } else { Ok(c) };
         let what = match key {
             Key::F(4) => {
@@ -1068,6 +1076,8 @@ impl App {
                 self.go_on();
                 return;
             }
+            Key::F(1) if m.command("LIST") => return,
+            Key::F(2) if m.command("RUN") => return,
             Key::F(n) => {
                 m.press_function(n * 2 - 1); // F1 is F1, F2 is F3
                 return;
@@ -1159,10 +1169,14 @@ impl App {
                 self.over_shown = true;
                 self.draw_info(true);
             }
+            let told = self.machine.as_ref().and_then(|m| m.trouble()) != self.told;
+            if told && !over {
+                self.draw_info(true);
+            }
             let start = self.clock.elapsed_ms();
             // A picture that would flash is left out.
             let calm = self.machine.as_ref().is_some_and(|m| self.calm.allow(m.framebuffer(), start));
-            self.pending = calm && self.paint() || found || over;
+            self.pending = calm && self.paint() || found || over || told;
             if now >= self.glanced + GLANCE_MS && !over {
                 self.pending |= self.draw_glance();
                 self.glanced = now;
@@ -1248,9 +1262,7 @@ impl App {
                         if e.blocks == 1 { "" } else { "s" }
                     ))
                     .collect();
-                if self.has_roms {
-                    v.push("BASIC with the disk in the drive".into());
-                }
+                v.push("BASIC with the disk in the drive".into());
                 v
             }
             Overlay::None => Vec::new(),
@@ -1430,7 +1442,7 @@ impl App {
             }
             Pause::Restart => match (self.running, self.file.take()) {
                 // The disk stays in the drive.
-                (Item::Imported(_), Some(e)) => self.run_file(e),
+                (Item::Imported(_) | Item::Prompt, Some(e)) => self.run_file(e),
                 (item, _) => {
                     self.keep_disk();
                     self.start_running(item);
@@ -1697,7 +1709,7 @@ impl App {
     /// Why nothing more will happen, if the program has stopped.
     fn ending(&self) -> Option<String> {
         let m = self.machine.as_ref()?;
-        let done = m.finished() && (matches!(self.running, Item::Imported(_)) || self.by().is_some());
+        let done = m.finished() && self.running != Item::Prompt;
         m.halt_reason().or_else(|| done.then(|| "The program has finished.".into()))
     }
 
@@ -1739,8 +1751,15 @@ impl App {
                 "Type a line and press Enter. For a start: 10 PRINT \"HELLO \"; then 20 GOTO 10 and RUN.",
                 "` is RUN/STOP, Backspace is DEL. F1 and F2 are the C64's F1 and F3; the menu has the other keys.",
             ),
-            _ => ("Nothing is running.", ""),
+            _ => (
+                "Try 10 PRINT \"HELLO \"; then 20 GOTO 10 and RUN. Six programs are on the disk: LOAD \"$\",8 and LIST show their names.",
+                "F1 lists, F2 runs, ` stops. Arrows go to any line: change it there and press Enter.",
+            ),
         };
+        // If BASIC stopped at something, what it means goes first.
+        let advice = self.machine.as_ref().and_then(|m| m.advice());
+        self.told = self.machine.as_ref().and_then(|m| m.trouble());
+        let about = advice.as_deref().unwrap_or(about);
         self.screen.footer(if self.warp { "F4 menu · as fast as it can" } else { "F4 menu" });
         self.draw_stick();
         let over = self.ending();
