@@ -3,7 +3,7 @@ name = "c64"
 version = "0.1.0"
 authors = ["Tyler Colby"]
 edition = "2021"
-description = "C64 emulator for Precursor: 6502, CIA, text and bitmap VIC-II, PRG loading"
+description = "C64 emulator for Precursor: raster-line VIC-II with sprites, CIAs, joysticks, disk images, saved states"
 license = "Apache-2.0"
 
 # Lives at xous-core/apps/c64/ (see xous-dev-toolkit/bin/integrate).
@@ -14,6 +14,7 @@ num-traits = { version = "0.2.14", default-features = false }
 xous = "0.9.71"
 log-server = { package = "xous-api-log", version = "0.1.70" }
 xous-names = { package = "xous-api-names", version = "0.9.72" }
+ticktimer-server = { package = "xous-api-ticktimer", version = "0.9.71" }
 gam = { path = "../../services/gam" }
 precursor-appkit = { path = "../../libs/precursor-appkit" }
 c64-core = { path = "core" }

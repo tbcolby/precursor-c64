@@ -27,14 +27,35 @@ pub(crate) enum AppOp {
     Quit,
 }
 
-/// Milliseconds between frames. One frame runs 50,000 emulated cycles (50 ms of C64 time).
-const FRAME_MS: usize = 50;
+/// Milliseconds between looks at the clock. How many frames to run and when to
+/// draw is worked out in `App::on_frame`.
+const FRAME_MS: usize = 10;
+
+/// Heap to ask for: a machine is about 110 KB, a disk image up to 197 KB, and
+/// saving takes copies of parts of them. Apps get 512 KB unless they ask.
+const HEAP: usize = 2 * 1024 * 1024;
+
+/// Ask for a bigger heap. False if there isn't one.
+fn raise_heap_limit() -> bool {
+    use xous::{Limits, Result, SysCall};
+    let set = |old| xous::rsyscall(SysCall::AdjustProcessLimit(Limits::HeapMaximum as usize, old, HEAP));
+    // The first call only tells what the limit is now: it has to be named to change it.
+    match set(0) {
+        Ok(Result::Scalar2(1, now)) if now >= HEAP => true,
+        Ok(Result::Scalar2(1, now)) => matches!(set(now), Ok(Result::Scalar2(1, new)) if new >= HEAP),
+        r => {
+            log::warn!("couldn't raise the heap limit: {:?}", r);
+            false
+        }
+    }
+}
 
 fn main() -> ! {
     log_server::init_wait().unwrap();
     log::set_max_level(log::LevelFilter::Info);
     log::info!("c64 PID is {}", xous::process::id());
 
+    let roomy = raise_heap_limit();
     let xns = xous_names::XousNames::new().unwrap();
     let sid = xns.register_name(SERVER_NAME, None).expect("can't register server");
 
@@ -59,6 +80,9 @@ fn main() -> ! {
     let importer = import::Importer::new(xous::connect(sid).unwrap(), AppOp::ImportDone.to_usize().unwrap());
 
     let mut app = app::App::new(reg.screen, games, roms, importer);
+    if !roomy {
+        app.short_of_memory();
+    }
 
     loop {
         let msg = xous::receive_message(sid).unwrap();

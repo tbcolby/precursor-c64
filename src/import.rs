@@ -17,7 +17,7 @@ use xous::{Message, CID};
 
 pub const PORT: u16 = 6464;
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
-const TOTAL_DEADLINE: Duration = Duration::from_secs(30);
+const TOTAL_DEADLINE: Duration = Duration::from_secs(60);
 
 pub type Outcome = Result<Import, String>;
 
@@ -94,7 +94,7 @@ fn read_import(mut stream: TcpStream) -> Outcome {
             Ok(n) => {
                 buf.extend_from_slice(&chunk[..n]);
                 if buf.len() > MAX_IMPORT {
-                    return Err("The file is bigger than 64 KB, so it can't be a C64 program.".into());
+                    return Err("The file is bigger than any .prg, .t64 or .d64 this app can use.".into());
                 }
             }
             Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
