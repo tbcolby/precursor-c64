@@ -1,6 +1,6 @@
 [package]
 name = "c64"
-version = "0.1.0"
+version = "0.2.0"
 authors = ["Tyler Colby"]
 edition = "2021"
 description = "C64 emulator for Precursor: raster-line VIC-II with sprites, CIAs, joysticks, disk images, saved states"
@@ -14,6 +14,7 @@ num-traits = { version = "0.2.14", default-features = false }
 xous = "0.9.71"
 log-server = { package = "xous-api-log", version = "0.1.70" }
 xous-names = { package = "xous-api-names", version = "0.9.72" }
+codec = { path = "../../services/codec" }
 ticktimer-server = { package = "xous-api-ticktimer", version = "0.9.71" }
 pddb = { path = "../../services/pddb" }
 gam = { path = "../../services/gam" }

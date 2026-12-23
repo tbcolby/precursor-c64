@@ -10,10 +10,12 @@ use c64_core::calm::Calm;
 use c64_core::keyboard::{function_key, EXTRA_KEYS};
 use c64_core::machine::{LaunchError, Machine, RomMode, RomSet, Start, FRAME_US, HEIGHT, WIDTH};
 use c64_core::memory::joy;
+use c64_core::pace::Pace;
 use c64_core::paint::Painter;
 use c64_core::prg::{file_kind, FileKind, Import};
 use c64_core::programs::{self, Builtin, By, Licence, BUILTINS, GAMES, MENU, MIT};
 use c64_core::room;
+use c64_core::sound::{Loud, Speaker};
 use c64_core::tones::Style;
 use c64_core::vault::{self, Shelf};
 use c64_core::xfer::{MAX_ATTEMPTS, TIMEOUT_SECS};
@@ -84,6 +86,7 @@ enum Pause {
     Key,
     Files,
     Warp,
+    Sound,
     Picture,
     Size,
     Reset,
@@ -105,8 +108,6 @@ const HALF: &str = "_import";
 const PICTURE_MS: u64 = 34;
 /// Without a picture for this long, one is painted even if the program is late.
 const LONGEST_WAIT_MS: u64 = 700;
-/// How far the C64 may fall behind before it runs slower instead.
-const MOST_OWED_US: u64 = 400_000;
 /// Longest time to spend emulating before looking for keys again.
 const MOST_WORK_MS: u64 = 120;
 
@@ -272,9 +273,8 @@ pub struct App {
     painter: Painter,
     /// Frames to run at once, while a game unpacks itself.
     hurry: u32,
-    /// C64 time still to be run, in microseconds, and when that was worked out.
-    owed: u64,
-    then: u64,
+    /// C64 time that is due, and whether the machine is held.
+    pace: Pace,
     /// When the last picture was shown, and how long painting it took.
     shown: u64,
     painting: u64,
@@ -283,8 +283,11 @@ pub struct App {
     foreground: bool,
     /// The ending is on the screen.
     over_shown: bool,
-    /// Stopped from outside, to be looked at.
-    held: bool,
+    /// Where the sound goes, how loud, and whom to tell when it starts or stops.
+    speaker: Speaker,
+    loud: Loud,
+    playing: bool,
+    tell: Option<Box<dyn Fn(bool)>>,
     /// Somebody wants the picture in colour. The page always does.
     colours: Cell<bool>,
 }
@@ -330,18 +333,22 @@ impl App {
             roomy: true,
             painter: Painter::new(),
             hurry: 0,
-            owed: 0,
-            then: 0,
+            pace: Pace::default(),
             shown: 0,
             painting: 0,
             pending: false,
             foreground: true,
             over_shown: false,
-            held: false,
+            speaker: Speaker::default(),
+            loud: Loud::Normal,
+            playing: false,
+            tell: None,
             colours: Cell::new(cfg!(target_arch = "wasm32")),
         };
-        if let Some([style, tall]) = vault::load(&app.kept(), "_look").as_deref() {
+        // Before 0.2 there was nothing about sound in it.
+        if let Some([style, tall, loud @ ..]) = vault::load(&app.kept(), "_look").as_deref() {
             (app.style, app.tall) = (LOOKS.get(*style as usize).copied().flatten(), *tall != 0);
+            app.loud = loud.first().map_or(Loud::Normal, |&l| Loud::from_index(l));
         }
         app.clear_half_import();
         app.reload();
@@ -367,11 +374,39 @@ impl App {
     #[allow(dead_code)]
     pub fn short_of_memory(&mut self) { self.roomy = false; }
 
+    /// The sound, for the thread that has the loudspeaker.
+    #[allow(dead_code)]
+    pub fn speaker(&self) -> Speaker { self.speaker.clone() }
+
+    /// Whom to tell that there is something to play, or that it will soon be quiet.
+    #[allow(dead_code)]
+    pub fn sound_with(&mut self, tell: impl Fn(bool) + 'static) { self.tell = Some(Box::new(tell)); }
+
+    /// Sound only while the program runs, at its own speed.
+    fn hear(&mut self) {
+        let on = self.wants_frames() && !self.warp && self.hurry == 0 && self.loud != Loud::Off;
+        {
+            let mut s = self.speaker.synth();
+            s.loud = self.loud;
+            s.play(on);
+        }
+        if core::mem::replace(&mut self.playing, on) != on {
+            self.tell.iter().for_each(|t| t(on));
+        }
+    }
+
+    /// What the chip was told in the last frame goes to the loudspeaker.
+    fn pass_on(m: &mut Machine, speaker: &Speaker) {
+        if let Some(l) = &mut m.bus.sid.log {
+            speaker.synth().frame(l);
+        }
+    }
+
     pub fn screen(&self) -> &Screen { &self.screen }
 
     /// Frames are pumped only while the machine runs in the foreground.
     pub fn wants_frames(&self) -> bool {
-        self.mode == Mode::Running && self.overlay == Overlay::None && self.foreground && !self.held
+        self.mode == Mode::Running && self.overlay == Overlay::None && self.foreground && !self.pace.held()
     }
 
     /// Reload the game list (start, basis change, after an import).
@@ -403,12 +438,14 @@ impl App {
         self.foreground = true;
         self.screen.refresh_size();
         self.go_on();
+        self.hear();
         self.draw(true);
     }
 
     /// Stop everything that ticks (the shell stops the pump) and keep what is running.
     pub fn on_background(&mut self) {
         let was = core::mem::replace(&mut self.foreground, false);
+        self.hear();
         if was {
             self.autosave();
         }
@@ -440,10 +477,7 @@ impl App {
 
     /// The next sound, 8000 samples a second. False when there won't be any.
     #[allow(dead_code)]
-    pub fn render(&mut self, out: &mut [i16]) -> bool {
-        out.fill(0);
-        false
-    }
+    pub fn render(&mut self, out: &mut [i16]) -> bool { self.speaker.synth().render(out) }
 
     /// The last whole picture in the C64's sixteen colours, a byte a pixel.
     #[allow(dead_code)]
@@ -462,7 +496,7 @@ impl App {
     #[allow(dead_code)]
     pub fn peek(&self) -> String {
         match self.machine.as_ref().filter(|_| self.mode == Mode::Running) {
-            Some(m) => inside::report(m, self.name(self.running).unwrap_or_default(), self.held || self.overlay != Overlay::None),
+            Some(m) => inside::report(m, self.name(self.running).unwrap_or_default(), self.pace.held() || self.overlay != Overlay::None),
             None => "{}".into(),
         }
     }
@@ -475,14 +509,16 @@ impl App {
         }
         let Some(m) = self.machine.as_mut() else { return false };
         match what {
-            "pause" => self.held = true,
+            "pause" => self.pace.hold(),
             "go" => {
+                self.pace.go(self.clock.elapsed_ms());
                 self.go_on();
                 self.draw(true);
             }
             "step" | "frame" => {
-                self.held = true;
+                self.pace.hold();
                 if what == "step" { m.step() } else { m.run_frame(true) }
+                Self::pass_on(m, &self.speaker);
                 let now = self.clock.elapsed_ms();
                 let calm = self.machine.as_ref().is_some_and(|m| self.calm.allow(m.framebuffer(), now));
                 if self.overlay == Overlay::None && calm && self.paint() {
@@ -491,6 +527,7 @@ impl App {
             }
             _ => return false,
         }
+        self.hear();
         true
     }
 
@@ -624,7 +661,7 @@ impl App {
 
     fn save_look(&self) {
         let style = LOOKS.iter().position(|&s| s == self.style).unwrap_or(0);
-        vault::save(&self.kept(), "_look", &[style as u8, self.tall as u8]);
+        vault::save(&self.kept(), "_look", &[style as u8, self.tall as u8, self.loud as u8]);
     }
 
     /// Who made the running program, if it is a game by somebody else.
@@ -876,10 +913,14 @@ impl App {
             m.bus.ram[at..at + b.len()].copy_from_slice(b);
         }
         self.stick = self.setup.stick.unwrap_or(Stick::of(port));
+        m.bus.sid.log = Some(Vec::new());
+        self.speaker.synth().begin(&m.bus.sid.regs);
         self.over_shown = false;
         self.mode = Mode::Running;
         self.apply();
+        self.pace.go(self.clock.elapsed_ms());
         self.go_on();
+        self.hear();
     }
 
     /// Settings that the machine has to know.
@@ -894,15 +935,14 @@ impl App {
         m.bus.vic.set_style(style);
         if self.colours.get() {
             m.bus.vic.keep_colours();
+            m.bus.sid.watched = true;
         }
     }
 
-    /// The clock starts again from now.
+    /// The clock starts again from now. A machine that is held stays held.
     fn go_on(&mut self) {
         self.overlay = if self.mode == Mode::Running { Overlay::None } else { self.overlay };
-        self.then = self.clock.elapsed_ms();
-        self.owed = 0;
-        self.held = false;
+        self.pace.rewind(self.clock.elapsed_ms());
     }
 
     fn delete(&mut self, i: usize) {
@@ -1039,34 +1079,37 @@ impl App {
             return;
         }
         let now = self.clock.elapsed_ms();
-        self.owed = (self.owed + now.saturating_sub(self.then) * 1000).min(MOST_OWED_US);
-        self.then = now;
+        self.pace.tick(now);
         self.show(now);
         if let (true, Some(m)) = (self.colours.get(), self.machine.as_mut()) {
             m.bus.vic.keep_colours();
+            m.bus.sid.watched = true;
         }
         // Paint the next picture so that it is ready when it may be shown.
         let mut draw = !self.pending && now + self.painting >= self.shown + PICTURE_MS;
         let Some(m) = self.machine.as_mut() else { return };
         if self.hurry > 0 {
-            self.owed = 0;
+            self.pace.forgive();
             while self.hurry > 0 && self.clock.elapsed_ms() - now < MOST_WORK_MS {
                 m.run_frame(false);
+                Self::pass_on(m, &self.speaker);
                 self.hurry -= 1;
             }
+            self.hear();
             return;
         }
         if self.warp {
-            self.owed = 0;
+            self.pace.forgive();
             loop {
                 let last = self.clock.elapsed_ms() - now >= MOST_WORK_MS / 2;
                 m.run_frame(last);
+                Self::pass_on(m, &self.speaker);
                 if last {
                     break;
                 }
             }
         } else {
-            let frames = self.owed / FRAME_US as u64;
+            let frames = self.pace.frames(FRAME_US);
             if frames == 0 {
                 return;
             }
@@ -1076,7 +1119,8 @@ impl App {
                 // caught up, but not for ever.
                 draw &= !late || i == frames || now >= self.shown + LONGEST_WAIT_MS;
                 m.run_frame(draw && (i == frames || late));
-                self.owed -= FRAME_US as u64;
+                Self::pass_on(m, &self.speaker);
+                self.pace.done(FRAME_US);
                 if late {
                     break;
                 }
@@ -1132,7 +1176,7 @@ impl App {
         if self.machine.as_ref().is_some_and(|m| m.disk.is_some()) && self.by().is_none() {
             v.push(Pause::Files);
         }
-        v.extend([Pause::Warp, Pause::Picture, Pause::Size, Pause::Reset, Pause::Restart, Pause::Leave]);
+        v.extend([Pause::Sound, Pause::Warp, Pause::Picture, Pause::Size, Pause::Reset, Pause::Restart, Pause::Leave]);
         v
     }
 
@@ -1158,6 +1202,7 @@ impl App {
                     Pause::Key => "Press another C64 key".into(),
                     Pause::Files => "Programs on this disk".into(),
                     Pause::Warp => format!("As fast as it can: {}", on(self.warp)),
+                    Pause::Sound => format!("Sound: {}", self.loud.name()),
                     Pause::Picture => format!("Greys: {}", self.style_now().name()),
                     Pause::Size => format!("Picture: {}", if self.tall { "twice as tall" } else { "true shape" }),
                     Pause::Reset => "Reset, memory stays".into(),
@@ -1208,6 +1253,7 @@ impl App {
                     Style::Dots => "Greys are dots. The finest picture, but slow when much of it moves.",
                 }
                 .into(),
+                Some(Pause::Sound) => "The voices of the C64's sound chip. It never gets louder than this app allows.".into(),
                 Some(Pause::Warp) => "For waiting out a slow part.".into(),
                 Some(Pause::Files) => "Load another part, or turn to another program.".into(),
                 Some(Pause::Reset) => "The C64's reset, with the program still in memory.".into(),
@@ -1247,7 +1293,7 @@ impl App {
                         if let Some(&p) = self.pause_items().get(i) {
                             let setting = matches!(
                                 p,
-                                Pause::Arrows | Pause::Feel | Pause::Autofire | Pause::Warp | Pause::Picture | Pause::Size
+                                Pause::Arrows | Pause::Feel | Pause::Autofire | Pause::Sound | Pause::Warp | Pause::Picture | Pause::Size
                             );
                             if key == Key::Enter || setting {
                                 self.pause_pick(p);
@@ -1268,6 +1314,9 @@ impl App {
                     Overlay::Load => match self.load_state(Some(i)) {
                         Ok(()) => {
                             self.over_shown = false;
+                            if let Some(m) = &self.machine {
+                                self.speaker.synth().begin(&m.bus.sid.regs);
+                            }
                             self.apply();
                             self.go_on();
                         }
@@ -1310,7 +1359,10 @@ impl App {
             self.over = ListState::default();
         };
         match p {
-            Pause::Resume => self.go_on(),
+            Pause::Resume => {
+                self.pace.go(self.clock.elapsed_ms());
+                self.go_on();
+            }
             Pause::Save => open(Overlay::Save),
             Pause::Load => open(Overlay::Load),
             Pause::Key => open(Overlay::Keys),
@@ -1329,6 +1381,10 @@ impl App {
                 self.save_setup();
             }
             Pause::Warp => self.warp = !self.warp,
+            Pause::Sound => {
+                self.loud = self.loud.next();
+                self.save_look();
+            }
             Pause::Picture => {
                 let next = self.style_now().next();
                 self.style = (next != self.own_style()).then_some(next);
@@ -1426,6 +1482,12 @@ impl App {
     // ---- input -----------------------------------------------------------------
 
     pub fn on_key(&mut self, key: Key) -> Action {
+        let action = self.key(key);
+        self.hear();
+        action
+    }
+
+    fn key(&mut self, key: Key) -> Action {
         match self.mode {
             _ if self.overlay != Overlay::None => {
                 self.key_overlay(key);
@@ -1718,7 +1780,7 @@ impl App {
         self.draw_info(true);
         self.flush_page();
         self.go_on();
-        self.shown = self.then;
+        self.shown = self.pace.then();
         self.pending = false;
     }
 

@@ -107,7 +107,7 @@ impl C64Memory {
         self.vic.set_style(style);
         self.cia1 = Cia::new();
         self.cia2 = Cia::new();
-        self.sid = Sid::new();
+        self.sid.reset();
         self.keys = [0xFF; 8];
         self.joystick = [0; 2];
         self.restore = false;

@@ -7,6 +7,7 @@
 
 mod app;
 mod import;
+mod sound;
 mod space;
 
 use num_traits::{FromPrimitive, ToPrimitive};
@@ -83,6 +84,7 @@ fn main() -> ! {
 
     let mut app = app::App::new(reg.screen, games, roms, importer);
     app.count_with(|| space::pages_left(&["c64.games", "c64.roms"]));
+    app.sound_with(sound::start(app.speaker()));
     if !roomy {
         app.short_of_memory();
     }

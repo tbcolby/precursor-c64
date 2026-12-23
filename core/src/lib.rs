@@ -10,6 +10,8 @@
 //! * [`files`]: files opened by programs, read and written byte by byte
 //! * [`xfer`], [`room`]: receiving a file from the network, and how much may be stored
 //! * [`vault`]: saves that survive being interrupted
+//! * [`sound`]: what comes out of the sound chip
+//! * [`pace`]: how much C64 time is due
 //! * [`programs`]: the built-in programs
 //! * [`inside`]: what is inside the machine, as text
 //! * [`rom_stub`], [`kernal`]: original stand-ins for the font and the KERNAL
@@ -27,12 +29,14 @@ pub mod keyboard;
 pub mod lz;
 pub mod machine;
 pub mod memory;
+pub mod pace;
 pub mod paint;
 pub mod prg;
 pub mod programs;
 pub mod rom_stub;
 pub mod room;
 pub mod sid;
+pub mod sound;
 pub mod state;
 pub mod tones;
 pub mod vault;

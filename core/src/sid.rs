@@ -1,6 +1,9 @@
-//! SID: nothing is played. What programs can read back works: oscillator 3
-//! and envelope 3 (used for random numbers and timing), and the paddle inputs.
-//! Not modelled: hard sync and ring modulation of voice 3 by voice 2.
+//! SID as the processor sees it. What programs can read back works: oscillator
+//! 3 and envelope 3 (used for random numbers and timing), and the paddle
+//! inputs. What is written is noted down for [`crate::sound`], which plays it.
+//! Not modelled for reading: hard sync and ring modulation of voice 3 by voice 2.
+
+use crate::sound::Write;
 
 /// The two registers that show what the third voice is doing.
 const OSC3: u8 = 27;
@@ -50,16 +53,84 @@ enum Phase {
     Release,
 }
 
+/// How loud a voice is: up when its gate opens, down to a level, and off when it closes.
+#[derive(Clone)]
+pub struct Envelope {
+    pub level: u8,
+    phase: Phase,
+    /// Cycles not yet turned into a step, and steps not yet into a change.
+    cycles: i32,
+    div: u8,
+}
+
+impl Envelope {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self { Envelope { level: 0, phase: Phase::Release, cycles: 0, div: 0 } }
+
+    pub fn gate(&mut self, open: bool) { self.phase = if open { Phase::Attack } else { Phase::Release }; }
+    /// Some cycles on, with these registers.
+    pub fn run(&mut self, n: i32, ad: u8, sr: u8) {
+        self.cycles += n;
+        loop {
+            let sustain = (sr >> 4) * 17;
+            let at_rest = match self.phase {
+                Phase::Attack => false,
+                Phase::Decay => self.level <= sustain,
+                Phase::Release => self.level == 0,
+            };
+            if at_rest {
+                self.cycles = 0;
+                return;
+            }
+            let rate = RATE[match self.phase {
+                Phase::Attack => ad >> 4,
+                Phase::Decay => ad & 15,
+                Phase::Release => sr & 15,
+            } as usize];
+            if self.cycles < rate {
+                return;
+            }
+            self.cycles -= rate;
+            if self.phase == Phase::Attack {
+                self.level = self.level.saturating_add(1);
+                if self.level == 255 {
+                    self.phase = Phase::Decay;
+                }
+                continue;
+            }
+            // Falling is slower the lower it gets, roughly an exponential.
+            self.div += 1;
+            let every = match self.level {
+                94..=255 => 1,
+                55..=93 => 2,
+                27..=54 => 4,
+                15..=26 => 8,
+                7..=14 => 16,
+                _ => 30,
+            };
+            if self.div >= every {
+                self.div = 0;
+                self.level -= 1;
+            }
+        }
+    }
+}
+
+/// What the noise register shows of itself.
+pub fn noise_byte(n: u32) -> u8 { [22, 20, 16, 13, 11, 7, 4, 2].iter().fold(0, |o, b| o << 1 | (n >> b & 1) as u8) }
+
 #[derive(Clone)]
 pub struct Sid {
     pub regs: [u8; 32],
     acc: u32,
     noise: u32,
-    env: u8,
-    phase: Phase,
-    /// Cycles not yet turned into an envelope step, and steps not yet into a change.
-    env_cycles: i32,
-    env_div: u8,
+    env: Envelope,
+    /// The other two voices, kept only while somebody looks.
+    others: [Envelope; 2],
+    /// Work out all three voices' levels, for looking on.
+    pub watched: bool,
+    /// What was written since the log was last emptied, if somebody listens.
+    pub log: Option<Vec<Write>>,
     pub last: i32,
 }
 
@@ -69,15 +140,35 @@ impl Default for Sid {
 
 impl Sid {
     pub fn new() -> Self {
-        Sid { regs: [0; 32], acc: 0, noise: 0x7F_FFF8, env: 0, phase: Phase::Release, env_cycles: 0, env_div: 0, last: 0 }
+        let env = Envelope::new();
+        Sid { regs: [0; 32], acc: 0, noise: 0x7F_FFF8, others: [env.clone(), env.clone()], env, watched: false, log: None, last: 0 }
+    }
+
+    /// The reset line. Whoever listens hears it.
+    pub fn reset(&mut self) {
+        let mut log = self.log.take();
+        if let Some(l) = &mut log {
+            l.extend((0..=0x18).map(|reg| Write { at: 0, reg, val: 0 }));
+        }
+        *self = Sid { log, watched: self.watched, ..Sid::new() };
     }
 
     pub fn write(&mut self, reg: u8, val: u8, now: i32) {
         self.sync(now);
-        let old = core::mem::replace(&mut self.regs[reg as usize & 31], val);
-        if reg & 31 == 0x12 {
+        let reg = reg & 31;
+        let old = core::mem::replace(&mut self.regs[reg as usize], val);
+        if let Some(l) = &mut self.log {
+            // Nobody needs more than this in a frame, and nobody may be reading.
+            if reg <= 0x18 && l.len() < 4096 {
+                l.push(Write { at: now, reg, val });
+            }
+        }
+        if (reg == 4 || reg == 11) && val & 1 != old & 1 {
+            self.others[reg as usize / 7].gate(val & 1 != 0);
+        }
+        if reg == 0x12 {
             if val & 1 != old & 1 {
-                self.phase = if val & 1 != 0 { Phase::Attack } else { Phase::Release };
+                self.env.gate(val & 1 != 0);
             }
             if val & 8 != 0 {
                 self.acc = 0; // the test bit holds the oscillator
@@ -95,7 +186,7 @@ impl Sid {
             }
             ENV3 => {
                 self.sync(now);
-                self.env
+                self.env.level
             }
             _ => 0,
         }
@@ -107,7 +198,7 @@ impl Sid {
         let freq = u16::from_le_bytes([r[0], r[1]]);
         Look {
             hz: freq as f32 * CLOCK as f32 / 16_777_216.0,
-            level: (if voice == 2 { self.env } else { 0 } as u32 * (self.regs[0x18] as u32 & 15) / 15) as u8,
+            level: ([&self.others[0], &self.others[1], &self.env][voice % 3].level as u32 * (self.regs[0x18] as u32 & 15) / 15) as u8,
             shape: shape_name(r[4]),
             on: r[4] & 1 != 0,
             width: u16::from_le_bytes([r[2], r[3] & 15]),
@@ -131,8 +222,7 @@ impl Sid {
             v &= if self.acc >> 12 >= width || ctrl & 8 != 0 { 0xFF } else { 0 };
         }
         if ctrl & 0x80 != 0 {
-            let n = self.noise;
-            v &= [22, 20, 16, 13, 11, 7, 4, 2].iter().fold(0, |o, b| o << 1 | (n >> b & 1) as u8);
+            v &= noise_byte(self.noise);
         }
         if ctrl & 0xF0 == 0 { 0 } else { v }
     }
@@ -156,52 +246,10 @@ impl Sid {
             }
             self.acc = far as u32 & 0xFF_FFFF;
         }
-        self.envelope(n);
-    }
-
-    fn envelope(&mut self, n: i32) {
-        let (ad, sr) = (self.regs[0x13], self.regs[0x14]);
-        self.env_cycles += n;
-        loop {
-            let sustain = (sr >> 4) * 17;
-            let rate = match self.phase {
-                Phase::Attack => ad >> 4,
-                Phase::Decay => ad & 15,
-                Phase::Release => sr & 15,
-            };
-            let rate = RATE[rate as usize];
-            let at_rest = match self.phase {
-                Phase::Attack => false,
-                Phase::Decay => self.env <= sustain,
-                Phase::Release => self.env == 0,
-            };
-            if at_rest {
-                self.env_cycles = 0;
-            }
-            if self.env_cycles < rate {
-                return;
-            }
-            self.env_cycles -= rate;
-            if self.phase == Phase::Attack {
-                self.env = self.env.saturating_add(1);
-                if self.env == 255 {
-                    self.phase = Phase::Decay;
-                }
-                continue;
-            }
-            // Falling is slower the lower it gets, roughly an exponential.
-            self.env_div += 1;
-            let every = match self.env {
-                94..=255 => 1,
-                55..=93 => 2,
-                27..=54 => 4,
-                15..=26 => 8,
-                7..=14 => 16,
-                _ => 30,
-            };
-            if self.env_div >= every {
-                self.env_div = 0;
-                self.env -= 1;
+        self.env.run(n, self.regs[0x13], self.regs[0x14]);
+        if self.watched {
+            for (i, e) in self.others.iter_mut().enumerate() {
+                e.run(n, self.regs[i * 7 + 5], self.regs[i * 7 + 6]);
             }
         }
     }
@@ -210,13 +258,13 @@ impl Sid {
         s.bytes(&mut self.regs);
         s.u32(&mut self.acc);
         s.u32(&mut self.noise);
-        s.u8(&mut self.env);
-        let mut p = self.phase as u8;
+        s.u8(&mut self.env.level);
+        let mut p = self.env.phase as u8;
         s.u8(&mut p);
-        self.phase = [Phase::Attack, Phase::Decay, Phase::Release][p as usize % 3];
+        self.env.phase = [Phase::Attack, Phase::Decay, Phase::Release][p as usize % 3];
         s.i32(&mut self.last);
         self.acc &= 0xFF_FFFF;
-        (self.env_cycles, self.env_div) = (0, 0);
+        (self.env.cycles, self.env.div) = (0, 0);
     }
 }
 
