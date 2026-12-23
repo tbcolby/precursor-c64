@@ -233,6 +233,16 @@ impl Machine {
         }
     }
 
+    /// One instruction, or what stands in for one. The rest of the picture is drawn as it goes.
+    pub fn step(&mut self) {
+        self.bus.vic.draw = true;
+        self.run_until(self.cpu.clock + 1);
+        if self.cpu.clock >= vic::FRAME_CYCLES {
+            self.end_frame();
+            self.frames += 1;
+        }
+    }
+
     pub fn framebuffer(&self) -> &[u8] { &self.bus.vic.framebuffer }
 
     /// The joystick port (0 or 1) that the program has been seen reading.

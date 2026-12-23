@@ -58,6 +58,34 @@ impl Licence {
 /// The licence texts, without the copyright lines that [`By`] has.
 pub const MIT: &str = "Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.";
 
+/// Something built in, for whoever shows a shelf of them.
+#[derive(Clone, Copy, Debug)]
+pub struct Item {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub by: &'static str,
+    pub line: &'static str,
+    /// "game", "show" or "study".
+    pub kind: &'static str,
+}
+
+/// Names that never change, in the order of [`BUILTINS`].
+const IDS: [&str; 13] =
+    ["snake", "maze", "plasma", "rain", "rooftops", "swarm", "raster", "dreadcastle", "gladsheim", "quattro", "2048", "teleporter", "trex"];
+
+/// Everything built in, in the order of the menu.
+pub fn shelf() -> Vec<Item> {
+    let item = |&i: &usize| {
+        let b = &BUILTINS[i];
+        let game = b.by.is_some() || b.best.is_some();
+        Item { id: IDS[i], title: b.name, by: b.by.map_or("Tyler Colby", |b| b.author), line: b.about, kind: if game { "game" } else { "show" } }
+    };
+    MENU.iter().chain(GAMES).map(item).collect()
+}
+
+/// Which program an id names.
+pub fn find(id: &str) -> Option<usize> { IDS.iter().position(|&i| i == id) }
+
 /// No program is larger.
 const MOST: usize = 0x1_0000;
 
@@ -456,6 +484,17 @@ mod tests {
         assert!(valid_best([3, 9]) && valid_best([0, 10]));
         assert!(!BEST.valid(&[1]) && !Best { at: 0, len: 3 }.valid(&[0, 10]));
         assert!(!valid_best([10, 0]) && !valid_best([255, 255]) && !valid_best([1, 10]));
+    }
+
+    #[test]
+    fn the_shelf_has_every_program_once_under_its_own_id() {
+        let shelf = shelf();
+        assert_eq!(shelf.len(), BUILTINS.len());
+        for i in &shelf {
+            assert_eq!(BUILTINS[super::find(i.id).unwrap()].name, i.title);
+            assert!(!i.line.is_empty() && matches!(i.kind, "game" | "show" | "study"));
+        }
+        assert_eq!(super::find("nothing"), None);
     }
 
     #[test]

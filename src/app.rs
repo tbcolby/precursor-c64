@@ -4,6 +4,7 @@
 use std::cell::Cell;
 
 use c64_core::disk::{Disk, DiskError, Entry};
+use c64_core::inside;
 use c64_core::joystick::{Feel, FIRE};
 use c64_core::calm::Calm;
 use c64_core::keyboard::{function_key, EXTRA_KEYS};
@@ -11,7 +12,7 @@ use c64_core::machine::{LaunchError, Machine, RomMode, RomSet, Start, FRAME_US, 
 use c64_core::memory::joy;
 use c64_core::paint::Painter;
 use c64_core::prg::{file_kind, FileKind, Import};
-use c64_core::programs::{Builtin, By, Licence, BUILTINS, GAMES, MENU, MIT};
+use c64_core::programs::{self, Builtin, By, Licence, BUILTINS, GAMES, MENU, MIT};
 use c64_core::room;
 use c64_core::tones::Style;
 use c64_core::vault::{self, Shelf};
@@ -282,6 +283,10 @@ pub struct App {
     foreground: bool,
     /// The ending is on the screen.
     over_shown: bool,
+    /// Stopped from outside, to be looked at.
+    held: bool,
+    /// Somebody wants the picture in colour. The page always does.
+    colours: Cell<bool>,
 }
 
 /// (basic, kernal, chargen) as read from the PDDB.
@@ -332,8 +337,10 @@ impl App {
             pending: false,
             foreground: true,
             over_shown: false,
+            held: false,
+            colours: Cell::new(cfg!(target_arch = "wasm32")),
         };
-        if let Some([style, tall]) = vault::load(&app.shelf(), "_look").as_deref() {
+        if let Some([style, tall]) = vault::load(&app.kept(), "_look").as_deref() {
             (app.style, app.tall) = (LOOKS.get(*style as usize).copied().flatten(), *tall != 0);
         }
         app.clear_half_import();
@@ -354,7 +361,7 @@ impl App {
         }
     }
 
-    fn shelf(&self) -> Kept<'_> { Kept(&self.games, &self.left) }
+    fn kept(&self) -> Kept<'_> { Kept(&self.games, &self.left) }
 
     /// Say that memory is short, so disk images are refused instead of failing.
     #[allow(dead_code)]
@@ -364,7 +371,7 @@ impl App {
 
     /// Frames are pumped only while the machine runs in the foreground.
     pub fn wants_frames(&self) -> bool {
-        self.mode == Mode::Running && self.overlay == Overlay::None && self.foreground
+        self.mode == Mode::Running && self.overlay == Overlay::None && self.foreground && !self.held
     }
 
     /// Reload the game list (start, basis change, after an import).
@@ -384,7 +391,7 @@ impl App {
         self.deleting = None;
         let (b, k, _) = self.load_roms();
         self.has_roms = b.is_some_and(|b| b.len() == 8192) && k.is_some_and(|k| k.len() == 8192);
-        self.last = vault::load(&self.shelf(), "_last").and_then(|b| self.item_of(&b));
+        self.last = vault::load(&self.kept(), "_last").and_then(|b| self.item_of(&b));
         let n = self.menu_len();
         self.list.clamp(n, self.visible_rows);
         if self.mode == Mode::Menu {
@@ -405,6 +412,86 @@ impl App {
         if was {
             self.autosave();
         }
+    }
+
+    // ---- from outside ------------------------------------------------------------
+    // For a page or a program that shows the machine beside its screen. None of
+    // these waits, and none can fail in a way that stops the app.
+
+    /// Everything built in.
+    #[allow(dead_code)]
+    pub fn shelf(&self) -> Vec<programs::Item> { programs::shelf() }
+
+    /// Run a built-in program at once, whatever is on the screen.
+    #[allow(dead_code)]
+    pub fn start(&mut self, id: &str) -> bool {
+        let Some(i) = programs::find(id) else { return false };
+        if self.mode == Mode::Importing {
+            self.importer.disarm();
+        }
+        if self.mode == Mode::Running {
+            self.stop_running();
+        }
+        (self.mode, self.overlay, self.games_open) = (Mode::Menu, Overlay::None, false);
+        self.start_running(Item::Builtin(i));
+        self.draw(true);
+        self.mode == Mode::Running
+    }
+
+    /// The next sound, 8000 samples a second. False when there won't be any.
+    #[allow(dead_code)]
+    pub fn render(&mut self, out: &mut [i16]) -> bool {
+        out.fill(0);
+        false
+    }
+
+    /// The last whole picture in the C64's sixteen colours, a byte a pixel.
+    #[allow(dead_code)]
+    pub fn picture(&self, out: &mut Vec<u8>) -> (u16, u16) {
+        out.clear();
+        self.colours.set(true);
+        let Some(m) = self.machine.as_ref().filter(|_| self.mode == Mode::Running) else { return (0, 0) };
+        match &m.bus.vic.colours {
+            Some(c) => out.extend_from_slice(c),
+            None => out.extend_from_slice(&m.bus.vic.still(&m.bus.ram)),
+        }
+        (WIDTH as u16, HEIGHT as u16)
+    }
+
+    /// What is inside the machine now, as JSON.
+    #[allow(dead_code)]
+    pub fn peek(&self) -> String {
+        match self.machine.as_ref().filter(|_| self.mode == Mode::Running) {
+            Some(m) => inside::report(m, self.name(self.running).unwrap_or_default(), self.held || self.overlay != Overlay::None),
+            None => "{}".into(),
+        }
+    }
+
+    /// "pause", "go", and while it is held "step" (an instruction) and "frame".
+    #[allow(dead_code)]
+    pub fn poke(&mut self, what: &str) -> bool {
+        if self.mode != Mode::Running {
+            return false;
+        }
+        let Some(m) = self.machine.as_mut() else { return false };
+        match what {
+            "pause" => self.held = true,
+            "go" => {
+                self.go_on();
+                self.draw(true);
+            }
+            "step" | "frame" => {
+                self.held = true;
+                if what == "step" { m.step() } else { m.run_frame(true) }
+                let now = self.clock.elapsed_ms();
+                let calm = self.machine.as_ref().is_some_and(|m| self.calm.allow(m.framebuffer(), now));
+                if self.overlay == Overlay::None && calm && self.paint() {
+                    self.screen.flush();
+                }
+            }
+            _ => return false,
+        }
+        true
     }
 
     // ---- menu ------------------------------------------------------------------
@@ -532,12 +619,12 @@ impl App {
     }
 
     fn save_setup(&self) {
-        vault::save(&self.shelf(), &format!("_setup.{}", self.tag(self.running)), &self.setup.to_bytes());
+        vault::save(&self.kept(), &format!("_setup.{}", self.tag(self.running)), &self.setup.to_bytes());
     }
 
     fn save_look(&self) {
         let style = LOOKS.iter().position(|&s| s == self.style).unwrap_or(0);
-        vault::save(&self.shelf(), "_look", &[style as u8, self.tall as u8]);
+        vault::save(&self.kept(), "_look", &[style as u8, self.tall as u8]);
     }
 
     /// Who made the running program, if it is a game by somebody else.
@@ -560,7 +647,7 @@ impl App {
         let mut data = seconds.to_le_bytes().to_vec();
         data.extend(m.save_state());
         let tag = self.tag(self.running);
-        let shelf = self.shelf();
+        let shelf = self.kept();
         match slot {
             Some(n) => {
                 let done = vault::save(&shelf, &format!("_state{n}.{tag}"), &data);
@@ -577,7 +664,7 @@ impl App {
     fn load_state(&mut self, slot: Option<usize>) -> Result<(), String> {
         let key = slot.map_or("_auto".to_string(), |n| format!("_state{n}.{}", self.tag(self.running)));
         let gone = || "The saved game couldn't be read.".to_string();
-        let data = vault::load(&self.shelf(), &key).ok_or_else(gone)?;
+        let data = vault::load(&self.kept(), &key).ok_or_else(gone)?;
         let (seconds, state) = data.split_at_checked(4).ok_or_else(gone)?;
         let m = self.machine.as_mut().ok_or_else(gone)?;
         m.load_state(state)?;
@@ -618,7 +705,7 @@ impl App {
         let now: Vec<u8> = (0..at.len).map(|n| m.peek(at.at + n as u16)).collect();
         if at.valid(&now) {
             let key = Self::best_key(&BUILTINS[i]);
-            let (shelf, spare) = (self.shelf(), format!("{key}~"));
+            let (shelf, spare) = (self.kept(), format!("{key}~"));
             if shelf.write(&spare, &now) && shelf.write(&key, &now) {
                 shelf.delete(&spare);
             }
@@ -631,7 +718,7 @@ impl App {
         let Some(d) = self.machine.as_mut().and_then(|m| m.disk.as_mut()) else { return };
         if d.take_dirty() {
             let changes = d.changes();
-            if !vault::save(&self.shelf(), &format!("_disk.{}", self.tag(self.running)), &changes) {
+            if !vault::save(&self.kept(), &format!("_disk.{}", self.tag(self.running)), &changes) {
                 self.status = format!("What was saved to the disk isn't kept. {NO_ROOM}");
             }
         }
@@ -659,7 +746,7 @@ impl App {
         self.played = 0;
         let name = self.name(item).unwrap_or_default().to_string();
         let own = if let Item::Builtin(i) = item { BUILTINS[i].feel } else { Feel::Hold };
-        let stored = vault::load(&self.shelf(), &format!("_setup.{}", self.tag(item)));
+        let stored = vault::load(&self.kept(), &format!("_setup.{}", self.tag(item)));
         self.setup = stored.and_then(|b| Setup::from_bytes(&b)).unwrap_or(Setup::new(own));
         let mut machine = self.new_machine(matches!(item, Item::Builtin(_)));
         let data = match item {
@@ -675,7 +762,7 @@ impl App {
         };
         if let (Item::Builtin(i), true) = (item, self.roomy) {
             machine.disk = BUILTINS[i].disk(&data);
-            if let (Some(d), Some(c)) = (&mut machine.disk, vault::load(&self.shelf(), &format!("_disk.{}", self.tag(item)))) {
+            if let (Some(d), Some(c)) = (&mut machine.disk, vault::load(&self.kept(), &format!("_disk.{}", self.tag(item)))) {
                 d.apply(&c);
             }
         }
@@ -687,7 +774,7 @@ impl App {
             }
             match Disk::open(data.take().unwrap_or_default()) {
                 Ok(mut d) => {
-                    if let Some(c) = vault::load(&self.shelf(), &format!("_disk.{}", self.tag(item))) {
+                    if let Some(c) = vault::load(&self.kept(), &format!("_disk.{}", self.tag(item))) {
                         d.apply(&c);
                     }
                     machine.disk = Some(d);
@@ -805,6 +892,9 @@ impl App {
         m.joystick.fire = fire;
         m.joystick.autofire = self.setup.autofire && m.port.is_some();
         m.bus.vic.set_style(style);
+        if self.colours.get() {
+            m.bus.vic.keep_colours();
+        }
     }
 
     /// The clock starts again from now.
@@ -812,6 +902,7 @@ impl App {
         self.overlay = if self.mode == Mode::Running { Overlay::None } else { self.overlay };
         self.then = self.clock.elapsed_ms();
         self.owed = 0;
+        self.held = false;
     }
 
     fn delete(&mut self, i: usize) {
@@ -823,7 +914,7 @@ impl App {
         let tag = self.tag(Item::Imported(i));
         let done = self.games.delete(&name);
         if done.is_ok() {
-            let shelf = self.shelf();
+            let shelf = self.kept();
             for k in ["_setup", "_disk"].into_iter().map(String::from).chain((0..SLOTS).map(|n| format!("_state{n}"))) {
                 vault::delete(&shelf, &format!("{k}.{tag}"));
             }
@@ -951,6 +1042,9 @@ impl App {
         self.owed = (self.owed + now.saturating_sub(self.then) * 1000).min(MOST_OWED_US);
         self.then = now;
         self.show(now);
+        if let (true, Some(m)) = (self.colours.get(), self.machine.as_mut()) {
+            m.bus.vic.keep_colours();
+        }
         // Paint the next picture so that it is ready when it may be shown.
         let mut draw = !self.pending && now + self.painting >= self.shown + PICTURE_MS;
         let Some(m) = self.machine.as_mut() else { return };
@@ -1298,8 +1392,8 @@ impl App {
         // A note of what is being written, for `clear_half_import`.
         let mut note = vec![rom as u8];
         note.extend_from_slice(name.as_bytes());
-        let ok = self.shelf().write(HALF, &note) && Kept(store, &self.left).write(name, data);
-        self.shelf().delete(HALF);
+        let ok = self.kept().write(HALF, &note) && Kept(store, &self.left).write(name, data);
+        self.kept().delete(HALF);
         self.count_room();
         if !ok {
             return Err(format!("{name} couldn't be stored. Storage may be full: delete a program first."));
@@ -1309,7 +1403,7 @@ impl App {
             self.status = format!("Stored {name}. {}", self.rom_summary());
         } else if let Some(i) = self.game_list.iter().position(|g| g == name) {
             // Another disk of the same name: old changes don't belong to it.
-            vault::delete(&self.shelf(), &format!("_disk.{}", self.tag(Item::Imported(i))));
+            vault::delete(&self.kept(), &format!("_disk.{}", self.tag(Item::Imported(i))));
             self.list.selected = self.menu().iter().position(|&m| m == Item::Imported(i)).unwrap_or(0);
             self.list.clamp(self.menu_len(), self.visible_rows);
             self.status = format!("Imported {name}, {} bytes. ⏎ runs it.", data.len());
@@ -1319,14 +1413,14 @@ impl App {
 
     /// An import that the power went out on is deleted.
     fn clear_half_import(&self) {
-        let Some(note) = self.shelf().read(HALF) else { return };
+        let Some(note) = self.kept().read(HALF) else { return };
         if let Some((rom, name)) = note.split_first() {
             let store = if *rom != 0 { &self.roms } else { &self.games };
             if let Ok(name) = std::str::from_utf8(name) {
                 store.delete(name).ok();
             }
         }
-        self.shelf().delete(HALF);
+        self.kept().delete(HALF);
     }
 
     // ---- input -----------------------------------------------------------------

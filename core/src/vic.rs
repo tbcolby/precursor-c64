@@ -44,11 +44,14 @@ struct Mixed {
     own: [u8; 8],
 }
 
+#[derive(Clone)]
 pub struct Vic {
     pub registers: [u8; 64],
     pub color_ram: Box<[u8; 1024]>,
     /// 336x224, 1 bit per pixel, 42 bytes per row, 1 is lit.
     pub framebuffer: Box<[u8]>,
+    /// The same picture in the sixteen colours, a byte a pixel, if somebody wants it.
+    pub colours: Option<Box<[u8]>>,
     /// Turn the picture into pixels? Everything else happens either way.
     pub draw: bool,
     pub tones: Tones,
@@ -115,6 +118,7 @@ impl Vic {
             registers: [0; 64],
             color_ram: Box::new([0; 1024]),
             framebuffer: vec![0; FB_LEN].into_boxed_slice(),
+            colours: None,
             draw: true,
             tones: Tones::new(Style::Lines),
             mixed: Mixed::default(),
@@ -480,6 +484,118 @@ impl Vic {
         }
         let o = y * ROW_BYTES;
         self.framebuffer[o..o + ROW_BYTES].copy_from_slice(&line);
+        if let Some(mut c) = self.colours.take() {
+            self.colour_line(mem, (&mut c[y * WIDTH..(y + 1) * WIDTH]).try_into().unwrap());
+            self.colours = Some(c);
+        }
+    }
+
+    /// Keep the picture in colour too, from the next frame on.
+    pub fn keep_colours(&mut self) {
+        if self.colours.is_none() {
+            self.colours = Some(vec![0; WIDTH * HEIGHT].into_boxed_slice());
+        }
+    }
+
+    /// The picture in colour as it would be if nothing changed from here on.
+    pub fn still(&self, mem: &RamArray) -> Box<[u8]> {
+        let mut v = self.clone();
+        v.keep_colours();
+        v.draw = true;
+        // The rest of this frame, and one whole.
+        for line in v.line..LINES * 2 {
+            if line == LINES {
+                v.rebase();
+            }
+            v.next_line(mem);
+        }
+        v.colours.unwrap_or_default()
+    }
+
+    /// The number of the shape a sprite shows.
+    pub fn pointer(&self, mem: &RamArray, n: usize) -> u8 { mem[self.at((self.registers[0x18] as usize & 0xF0) << 6 | 0x3F8) + (n & 7)] }
+
+    /// The 63 bytes of that shape.
+    pub fn shape(&self, mem: &RamArray, n: usize) -> [u8; 63] {
+        let data = (self.pointer(mem, n) as usize) << 6;
+        core::array::from_fn(|i| mem[self.at(data + i)])
+    }
+
+    pub fn mode_name(&self) -> &'static str {
+        let (r11, r16) = (self.registers[0x11], self.registers[0x16]);
+        match (r11 & 0x40 != 0, r11 & 0x20 != 0, r16 & 0x10 != 0) {
+            (false, false, false) => "text",
+            (false, false, true) => "multicolour text",
+            (false, true, false) => "bitmap",
+            (false, true, true) => "multicolour bitmap",
+            (true, false, false) => "extended colour text",
+            _ => "none",
+        }
+    }
+
+    /// One line in colour, a pixel at a time: slow and plain. For looking on
+    /// from outside; the Precursor's own screen never needs it.
+    fn colour_line(&self, mem: &RamArray, out: &mut [u8; WIDTH]) {
+        let r = &self.registers;
+        let c = |n: usize| r[n] & 15;
+        out.fill(c(0x20));
+        if self.border {
+            return;
+        }
+        let (ecm, bmm, mcm) = (r[0x11] & 0x40 != 0, r[0x11] & 0x20 != 0, r[0x16] & 0x10 != 0);
+        let shift = r[0x16] as usize & 7;
+        let base = (r[0x18] as usize & 0x0E) << 10;
+        // The colour, and whether it is in front, of each pixel of the window.
+        let mut front = [false; WIDTH];
+        for x in 0..320 {
+            let o = x + 8;
+            out[o] = if ecm && (bmm || mcm) { 0 } else { c(0x21) };
+            let Some(x) = x.checked_sub(shift) else { continue };
+            let (i, bit) = (x / 8, 7 - x % 8);
+            let vc = (self.vc_base + i) & 0x3FF;
+            let (m, own) = if self.display { (self.matrix[i], self.colors[i] & 15) } else { (0, 0) };
+            let a = match (self.display, bmm) {
+                (false, _) => 0x3FFF,
+                (_, true) => base & 0x2000 | vc << 3 | self.rc,
+                _ => base | (m as usize & if ecm { 0x3F } else { 0xFF }) << 3 | self.rc,
+            };
+            let g = mem[self.at(if ecm { a & 0x39FF } else { a })];
+            let two = mcm && (bmm || own & 8 != 0);
+            let pair = g >> (bit & 6) & 3;
+            let one = g >> bit & 1;
+            front[o] = if two { pair > 1 } else { one != 0 };
+            out[o] = match (ecm, bmm, two) {
+                (true, ..) if bmm || mcm => 0,
+                (true, ..) => if one != 0 { own } else { c(0x21 + (m as usize >> 6)) },
+                (_, true, true) => [c(0x21), m >> 4, m & 15, own][pair as usize],
+                (_, true, _) => if one != 0 { m >> 4 } else { m & 15 },
+                (_, _, true) => [c(0x21), c(0x22), c(0x23), own & 7][pair as usize],
+                _ => if one != 0 { if mcm { own & 7 } else { own } } else { c(0x21) },
+            };
+        }
+        let mut taken = [false; WIDTH];
+        for n in 0..8 {
+            if self.active >> n & 1 == 0 {
+                continue;
+            }
+            let data = (self.pointer(mem, n) as usize) << 6 | self.place[n] as usize;
+            let bits = (0..3).fold(0u32, |v, i| v << 8 | mem[self.at(data + i)] as u32);
+            let x = (r[n * 2] as i32 | (r[0x10] as i32 >> n & 1) << 8) - 16;
+            let x = if x >= 480 { x - 504 } else { x };
+            let (multi, wide, under) = (r[0x1C] >> n & 1 != 0, r[0x1D] >> n & 1, r[0x1B] >> n & 1 != 0);
+            for i in 0..24i32 << wide {
+                let bit = 23 - (i >> wide) as u32;
+                let v = if multi { bits >> (bit & !1) & 3 } else { (bits >> bit & 1) * 2 };
+                let Some(o) = usize::try_from(x + i).ok().filter(|&o| o < WIDTH && v != 0) else { continue };
+                if core::mem::replace(&mut taken[o], true) || under && front[o] {
+                    continue;
+                }
+                out[o] = [0, c(0x25), c(0x27 + n), c(0x26)][v as usize];
+            }
+        }
+        let (left, right) = if r[0x16] & 8 != 0 { (8, 328) } else { (15, 319) };
+        out[..left].fill(c(0x20));
+        out[right..].fill(c(0x20));
     }
 
     /// Work out the tones for the colours in $D021 to $D024 again if they have changed.
@@ -516,8 +632,9 @@ impl Vic {
         }
         if !self.display {
             let g = mem[self.at(if ecm { 0x39FF } else { 0x3FFF })];
-            let ink = p(mixed.ink[0][0]);
-            out.fill(g & ink | !g & paper);
+            // As if every cell held nothing: letters, and all of a bitmap, are black.
+            let g = if bmm && mcm { pairs(g).0 | pairs(g).1 } else { g };
+            out.fill(if bmm && !mcm { p(self.tones.tone(0)) } else { g & p(mixed.ink[0][0]) | !g & paper });
             return paper;
         }
         let base = (r[0x18] as usize & 0x0E) << 10;
@@ -1019,6 +1136,53 @@ mod tests {
             }
             let (x, y) = (&a.m.vic, &b.m.vic);
             assert_eq!((x.hit_sprites, x.hit_background, x.flags, x.irq), (y.hit_sprites, y.hit_background, y.flags, y.irq));
+        }
+    }
+
+    /// The two ways to draw agree wherever there is nothing but black and white.
+    #[test]
+    fn the_picture_in_colour_is_the_same_picture() {
+        let mut seed = 7u32;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        for round in 0..200 {
+            let mut r = Rig::new();
+            r.m.vic.keep_colours();
+            for i in 0..0x4000 {
+                r.m.ram[i] = rnd() as u8;
+            }
+            r.m.ram[0x400..0x800].iter_mut().for_each(|b| *b &= 0x11);
+            r.m.vic.color_ram.iter_mut().for_each(|b| *b = rnd() as u8 & 9);
+            for reg in 0..0x2F {
+                let v = rnd() as u8;
+                let v = match reg {
+                    0x11 => v & 0x7F | 0x10,
+                    0x18 => v & 0x0E | 0x10,
+                    0x20..=0x2E => v & 1,
+                    0x12 | 0x19 | 0x1A => 0,
+                    _ => v,
+                };
+                r.set(reg, v);
+            }
+            if r.m.vic.registers[0x16] & 0x10 != 0 {
+                r.m.vic.color_ram.iter_mut().for_each(|b| *b |= 8); // white would be 9 there
+            }
+            r.frame();
+            r.frame();
+            let c = r.m.vic.colours.clone().unwrap();
+            for y in 0..HEIGHT {
+                for x in 0..WIDTH {
+                    let v = c[y * WIDTH + x];
+                    if v < 2 {
+                        assert_eq!(r.px(x, y), v == 1, "round {round}, {x} {y}, {:02X?}", r.m.vic.registers);
+                    }
+                }
+            }
+            assert!(c[..] == r.m.vic.still(&r.m.ram)[..]);
         }
     }
 

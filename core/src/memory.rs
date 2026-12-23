@@ -100,8 +100,9 @@ impl C64Memory {
 
     /// What the reset line does; RAM keeps its contents.
     pub fn reset(&mut self) {
-        let (draw, style) = (self.vic.draw, self.vic.tones.style);
+        let (draw, style, colours) = (self.vic.draw, self.vic.tones.style, self.vic.colours.take());
         *self.vic = Vic::new();
+        self.vic.colours = colours;
         self.vic.draw = draw;
         self.vic.set_style(style);
         self.cia1 = Cia::new();

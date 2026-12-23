@@ -11,6 +11,7 @@
 //! * [`xfer`], [`room`]: receiving a file from the network, and how much may be stored
 //! * [`vault`]: saves that survive being interrupted
 //! * [`programs`]: the built-in programs
+//! * [`inside`]: what is inside the machine, as text
 //! * [`rom_stub`], [`kernal`]: original stand-ins for the font and the KERNAL
 //!   (no Commodore ROMs inside)
 
@@ -19,6 +20,7 @@ pub mod cia;
 pub mod cpu;
 pub mod disk;
 pub mod files;
+pub mod inside;
 pub mod joystick;
 pub mod kernal;
 pub mod keyboard;

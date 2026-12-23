@@ -6,8 +6,42 @@
 const OSC3: u8 = 27;
 const ENV3: u8 = 28;
 
+/// Cycles in a second, PAL.
+pub const CLOCK: u32 = 985_248;
+
 /// Cycles per envelope step for each of the 16 rates.
 const RATE: [i32; 16] = [9, 32, 63, 95, 149, 220, 267, 313, 392, 977, 1954, 3126, 3907, 11720, 19532, 31251];
+
+/// One voice as somebody looking on would describe it.
+pub struct Look {
+    pub hz: f32,
+    /// 0 to 255, the volume included.
+    pub level: u8,
+    pub shape: &'static str,
+    /// The gate is open: the note is held.
+    pub on: bool,
+    /// Of a pulse, 0 to 4095.
+    pub width: u16,
+    pub adsr: u16,
+    pub filtered: bool,
+}
+
+/// The shapes of $D404 and its brothers.
+pub fn shape_name(ctrl: u8) -> &'static str {
+    match ctrl >> 4 {
+        0 => "none",
+        1 => "triangle",
+        2 => "saw",
+        4 => "pulse",
+        8 => "noise",
+        _ => "mixed",
+    }
+}
+
+/// What the filter lets through, from $D418.
+pub fn filter_name(mode: u8) -> &'static str {
+    ["off", "low", "band", "low and band", "high", "notch", "band and high", "all"][mode as usize >> 4 & 7]
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -64,6 +98,21 @@ impl Sid {
                 self.env
             }
             _ => 0,
+        }
+    }
+
+    /// Voice 0 to 2.
+    pub fn look(&self, voice: usize) -> Look {
+        let r = &self.regs[voice % 3 * 7..];
+        let freq = u16::from_le_bytes([r[0], r[1]]);
+        Look {
+            hz: freq as f32 * CLOCK as f32 / 16_777_216.0,
+            level: (if voice == 2 { self.env } else { 0 } as u32 * (self.regs[0x18] as u32 & 15) / 15) as u8,
+            shape: shape_name(r[4]),
+            on: r[4] & 1 != 0,
+            width: u16::from_le_bytes([r[2], r[3] & 15]),
+            adsr: u16::from_be_bytes([r[5], r[6]]),
+            filtered: self.regs[0x17] >> (voice % 3) & 1 != 0,
         }
     }
 
