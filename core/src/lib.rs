@@ -2,10 +2,11 @@
 //!
 //! * [`cpu`]: 6502 with the undocumented opcodes and NMOS decimal mode
 //! * [`vic`], [`cia`], [`sid`], [`memory`]: the chips and the bus
-//! * [`tones`]: sixteen colours into one bit
+//! * [`tones`]: sixteen colours into one bit; [`paint`]: pictures into rectangles
 //! * [`keyboard`], [`joystick`]: a C64's inputs from a keyboard without releases
 //! * [`machine`]: frame loop, boot, PRG launch, saved states
 //! * [`disk`], [`prg`]: .d64 and .t64 images, .prg parsing and the TCP import format
+//! * [`vault`]: saves that survive being interrupted
 //! * [`programs`]: the built-in programs
 //! * [`rom_stub`], [`kernal`]: original stand-ins for the font and the KERNAL
 //!   (no Commodore ROMs inside)
@@ -19,12 +20,14 @@ pub mod keyboard;
 pub mod lz;
 pub mod machine;
 pub mod memory;
+pub mod paint;
 pub mod prg;
 pub mod programs;
 pub mod rom_stub;
 pub mod sid;
 pub mod state;
 pub mod tones;
+pub mod vault;
 pub mod vic;
 
 pub use machine::{Machine, RomSet};

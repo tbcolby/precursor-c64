@@ -1,14 +1,38 @@
 //! The programs that come with the app: original, tested, and built from
 //! `core/programs/build.py`.
 
+use crate::joystick::Feel;
+
 pub struct Builtin {
     pub name: &'static str,
     pub about: &'static str,
     pub keys: &'static str,
     pub prg: &'static [u8],
-    /// Address of two bytes, each 0 to 10, to keep between runs (the best score).
-    pub best: Option<u16>,
+    /// Where the best score is, to keep between runs.
+    pub best: Option<Best>,
+    /// The joystick port it reads (0 or 1), or None for the keyboard.
+    pub port: Option<usize>,
+    /// The best guess of a stick's feel for it.
+    pub feel: Feel,
 }
+
+/// A best score in a program's memory, one digit a byte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Best {
+    pub at: u16,
+    pub len: usize,
+}
+
+impl Best {
+    /// Is this a score the program could have written?
+    pub fn valid(self, b: &[u8]) -> bool {
+        // Snake keeps tens and hundreds, and its last hundred is a 10.
+        b.len() == self.len && b.iter().all(|&d| d <= 9) || self.len == 2 && *b == [0, 10]
+    }
+}
+
+/// The order of the programs on the menu. Their numbers never change.
+pub const MENU: &[usize] = &[0, 1, 2, 3];
 
 pub static BUILTINS: &[Builtin] = &[
     Builtin {
@@ -16,7 +40,9 @@ pub static BUILTINS: &[Builtin] = &[
         about: "Eat, grow, and don't bump into anything. An apple is 10 points and it gets faster every ten apples. Your best score is kept.",
         keys: "Arrows or w a s d steer",
         prg: include_bytes!("../programs/snake.prg"),
-        best: Some(0x02A8),
+        best: Some(Best { at: 0x02A8, len: 2 }),
+        port: None,
+        feel: Feel::Hold,
     },
     Builtin {
         name: "Maze",
@@ -24,13 +50,17 @@ pub static BUILTINS: &[Builtin] = &[
         keys: "Any key swaps curves for diagonals",
         prg: include_bytes!("../programs/maze.prg"),
         best: None,
+        port: None,
+        feel: Feel::Hold,
     },
     Builtin {
         name: "Plasma",
-        about: "Four sine waves added together, drawn with 65 patterns of dots.",
+        about: "Four sine waves added together, in nine greys.",
         keys: "Nothing to press, just watch",
         prg: include_bytes!("../programs/plasma.prg"),
         best: None,
+        port: None,
+        feel: Feel::Hold,
     },
     Builtin {
         name: "Rain",
@@ -38,11 +68,10 @@ pub static BUILTINS: &[Builtin] = &[
         keys: "Nothing to press, just watch",
         prg: include_bytes!("../programs/rain.prg"),
         best: None,
+        port: None,
+        feel: Feel::Hold,
     },
 ];
-
-/// Is a stored best score one this app could have written?
-pub fn valid_best(b: [u8; 2]) -> bool { b[0] <= 9 && b[1] <= 9 || b == [0, 10] }
 
 #[cfg(test)]
 mod tests {
@@ -99,6 +128,10 @@ mod tests {
         wait(&mut m, 100);
         assert!(last(&m) > 20);
     }
+
+    const BEST: Best = Best { at: 0x02A8, len: 2 };
+
+    fn valid_best(b: [u8; 2]) -> bool { BEST.valid(&b) }
 
     const BODY: u8 = 97;
     const HEAD: u8 = 96;
@@ -205,6 +238,14 @@ mod tests {
     #[test]
     fn stored_best_is_checked() {
         assert!(valid_best([3, 9]) && valid_best([0, 10]));
+        assert!(!BEST.valid(&[1]) && !Best { at: 0, len: 3 }.valid(&[0, 10]));
         assert!(!valid_best([10, 0]) && !valid_best([255, 255]) && !valid_best([1, 10]));
+    }
+
+    #[test]
+    fn the_menu_has_every_program_once() {
+        let mut m = MENU.to_vec();
+        m.sort();
+        assert_eq!(m, (0..BUILTINS.len()).collect::<Vec<_>>());
     }
 }

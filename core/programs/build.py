@@ -73,7 +73,6 @@ def prg(src):
     b=b.ljust(15,b'\0')
     return b'\x01\x08'+b+asm(src)
 def by(v): return '\n'.join('.byte '+','.join(str(int(x)) for x in v[i:i+16]) for i in range(0,len(v),16))
-BAYER=[[0,32,8,40,2,34,10,42],[48,16,56,24,50,18,58,26],[12,44,4,36,14,46,6,38],[60,28,52,20,62,30,54,22],[3,35,11,43,1,33,9,41],[51,19,59,27,49,17,57,25],[15,47,7,39,13,45,5,37],[63,31,55,23,61,29,53,21]]
 SIN=[round(63.5+63.5*math.sin(i*math.tau/256)) for i in range(256)]
 LV=[round(32-32*math.cos(i*math.tau*2/256)) for i in range(256)] # two bands across the range, 0..64
 VSYNC='''
@@ -219,7 +218,7 @@ hold: lda $d012
  jmp frame
 sin: '''+by(SIN)+'''
 lev: '''+by(LV)+'''
-chars: '''+by([sum(128>>x for x in range(8) if BAYER[y][x]*65/64<l) for l in range(65) for y in range(8)]+[0]*(768-520)))
+chars: '''+by([255*([0,4,2,6,1,5,3,7][y]<round(l/8)) for l in range(65) for y in range(8)]+[0]*(768-520)))
 def scr(t): return by([ord(c)-64 if c.isalpha() else ord(c) for c in t])
 def glyph(rows): return [int(r.replace('.','0').replace('#','1'),2) for r in rows.split()]
 # two curved wall tiles that always join up (Truchet tiles) and a thick diagonal pair
