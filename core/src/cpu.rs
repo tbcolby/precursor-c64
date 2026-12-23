@@ -51,6 +51,10 @@ pub trait MemAccess {
     fn limit(&self) -> i32 { i32::MAX }
     /// Is the interrupt line pulled?
     fn irq_line(&self) -> bool { false }
+    /// Until when a loop from `from` to the end of the branch before `to` does the
+    /// same each time round, given that nothing changed between `since` and
+    /// `now`. `now` if that isn't certain.
+    fn still_until(&mut self, _from: u16, _to: u16, _since: i32, now: i32) -> i32 { now }
 }
 
 pub struct Cpu {
@@ -185,6 +189,8 @@ impl Cpu {
         let mut rest = p & (FLAG_I | FLAG_D);
         let mut at: usize;
         let mut op: u32 = self.last_opcode as u32;
+        // The last loop: where its branch ends, the registers there, and when.
+        let mut idle = (u32::MAX, (0, 0), 0);
 
         macro_rules! op8 { () => {{ pc += 2; mem.byte(at + 1) as u32 }}; }
         macro_rules! op16 { () => {{ pc += 3; mem.byte(at + 1) as u32 | (mem.byte(at + 2) as u32) << 8 }}; }
@@ -262,6 +268,17 @@ impl Cpu {
             if $cond {
                 let t = pc.wrapping_add(mem.byte(at + 1) as i8 as u32) & 0xFFFF;
                 clk += 1 + ((t ^ pc) >> 8 & 1) as i32;
+                if t < pc {
+                    // Round a loop: if nothing at all has changed since the
+                    // last time, and nothing it reads can, skip ahead.
+                    let regs = (a | x << 8 | y << 16 | c << 24, nz | v << 16);
+                    if idle.0 == pc && idle.1 == regs && clk < limit {
+                        let period = clk - idle.2;
+                        let still = mem.still_until(t as u16, pc as u16, idle.2, clk).min(limit);
+                        clk += (still - clk) / period * period;
+                    }
+                    idle = (pc, regs, clk);
+                }
                 pc = t;
             }
         }}; }

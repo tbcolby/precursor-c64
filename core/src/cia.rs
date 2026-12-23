@@ -186,13 +186,23 @@ impl Cia {
         }
     }
 
+    /// Is a timer connected to a port B pin?
+    pub fn pins(&self) -> bool { (self.a.ctrl | self.b.ctrl) & 2 != 0 }
+
+    /// Write a port or its directions, which changes nothing else in the chip.
+    pub fn write_port(&mut self, reg: u8, val: u8) {
+        *match reg & 3 {
+            0 => &mut self.pra,
+            1 => &mut self.prb,
+            2 => &mut self.ddra,
+            _ => &mut self.ddrb,
+        } = val;
+    }
+
     pub fn write(&mut self, reg: u8, val: u8, now: i32) {
         self.sync(now);
         match reg & 15 {
-            0 => self.pra = val,
-            1 => self.prb = val,
-            2 => self.ddra = val,
-            3 => self.ddrb = val,
+            0..=3 => self.write_port(reg, val),
             4 | 5 => self.a.set_latch(reg & 1 != 0, val),
             6 | 7 => self.b.set_latch(reg & 1 != 0, val),
             r @ 8..=11 => {

@@ -32,6 +32,18 @@ const IRQ_RASTER: u8 = 1;
 const IRQ_BACKGROUND: u8 = 2;
 const IRQ_SPRITES: u8 = 4;
 
+/// Tones for the colours in $D021 to $D024 (`key`).
+#[derive(Clone, Default)]
+struct Mixed {
+    key: Option<[u8; 4]>,
+    papers: [u8; 4],
+    /// Letters of each colour on each paper.
+    ink: [[u8; 16]; 4],
+    /// Multicolour text: the two shared colours and the cell's own.
+    shared: [u8; 2],
+    own: [u8; 8],
+}
+
 pub struct Vic {
     pub registers: [u8; 64],
     pub color_ram: Box<[u8; 1024]>,
@@ -40,6 +52,7 @@ pub struct Vic {
     /// Turn the picture into pixels? Everything else happens either way.
     pub draw: bool,
     pub tones: Tones,
+    mixed: Mixed,
     /// Next line to do (0 to 311) and when.
     line: i32,
     pub line_at: i32,
@@ -97,6 +110,7 @@ impl Vic {
             framebuffer: vec![0; FB_LEN].into_boxed_slice(),
             draw: true,
             tones: Tones::new(Style::Lines),
+            mixed: Mixed::default(),
             line: 0,
             line_at: LINE_AT,
             raster_at: 0,
@@ -123,7 +137,38 @@ impl Vic {
         v
     }
 
-    fn raster_line(now: i32) -> i32 { now / LINE_CYCLES % LINES }
+    /// The raster line at a time not far from the present (there is no quick
+    /// division on the Precursor).
+    fn raster_line(&self, now: i32) -> i32 {
+        let (mut line, mut from) = (self.line, self.line_at - LINE_AT);
+        while now < from {
+            line -= 1;
+            from -= LINE_CYCLES;
+        }
+        while now >= from + LINE_CYCLES {
+            line += 1;
+            from += LINE_CYCLES;
+        }
+        if line >= LINES {
+            line - LINES
+        } else if line < 0 {
+            line + LINES
+        } else {
+            line
+        }
+    }
+
+    /// When the raster line that is being shown ends, if it already was at `since`.
+    pub fn line_end(&self, since: i32, now: i32) -> i32 {
+        let mut end = self.line_at - LINE_AT;
+        while end <= now {
+            end += LINE_CYCLES;
+        }
+        while end - LINE_CYCLES > now {
+            end -= LINE_CYCLES;
+        }
+        if since >= end - LINE_CYCLES { end } else { now }
+    }
 
     fn compare(&self) -> i32 { self.registers[0x12] as i32 | (self.registers[0x11] as i32 & 0x80) << 1 }
 
@@ -135,8 +180,8 @@ impl Vic {
     pub fn read(&mut self, reg: u8, now: i32) -> u8 {
         let r = reg as usize & 0x3F;
         match r {
-            0x11 => self.registers[0x11] & 0x7F | (Self::raster_line(now) >> 1 & 0x80) as u8,
-            0x12 => Self::raster_line(now) as u8,
+            0x11 => self.registers[0x11] & 0x7F | (self.raster_line(now) >> 1 & 0x80) as u8,
+            0x12 => self.raster_line(now) as u8,
             0x13 | 0x14 => 0, // no light pen
             0x16 => self.registers[r] | 0xC0,
             0x18 => self.registers[r] | 0x01,
@@ -162,7 +207,7 @@ impl Vic {
         self.registers[r] = val;
         match r {
             0x11 | 0x12 => {
-                if r == 0x11 && val & 0x10 != 0 && Self::raster_line(now) == 0x30 {
+                if r == 0x11 && val & 0x10 != 0 && self.raster_line(now) == 0x30 {
                     self.fetching = true;
                 }
                 if self.compare() != before {
@@ -180,7 +225,7 @@ impl Vic {
 
     /// The line to interrupt on has changed: at once if it is this one.
     fn plan_raster(&mut self, now: i32) {
-        let (want, line) = (self.compare(), Self::raster_line(now));
+        let (want, line) = (self.compare(), self.raster_line(now));
         let frame = now / FRAME_CYCLES * FRAME_CYCLES;
         self.raster_at = if want >= LINES {
             i32::MAX / 2
@@ -215,7 +260,10 @@ impl Vic {
     /// Is the border more light than dark?
     pub fn border_lit(&self) -> bool { self.tones.tone(self.border_color()) >= 4 }
 
-    pub fn set_style(&mut self, style: Style) { self.tones = Tones::new(style); }
+    pub fn set_style(&mut self, style: Style) {
+        self.tones = Tones::new(style);
+        self.mixed.key = None;
+    }
 
     /// Where an address the chip sees is in the machine's memory: the character
     /// ROM shows up at $1000-$1FFF in banks 0 and 2, everything else is RAM.
@@ -358,31 +406,27 @@ impl Vic {
         let pat = *self.tones.row(y);
         let edge = pat[self.tones.tone(self.border_color()) as usize];
         let mut line = [edge; ROW_BYTES];
-        let mut fg = [0u8; ROW_BYTES];
         if self.border {
             if self.active != 0 {
-                self.sprites(mem, &mut fg, None);
+                self.sprites(mem, &mut [0; ROW_BYTES], None);
             }
         } else {
             let shift = self.registers[0x16] as u32 & 7;
-            // Patterns turned so that they are in place again after scrolling.
-            let turned = pat.map(|p| p.rotate_left(shift));
-            let mut cells = [0u8; 40];
-            let mut front = [0u8; 40];
-            let gap = self.cells(mem, &turned, &mut cells, &mut front);
             if shift == 0 {
-                line[1..41].copy_from_slice(&cells);
-                fg[1..41].copy_from_slice(&front);
+                self.cells(mem, &pat, (&mut line[1..41]).try_into().unwrap());
             } else {
-                let (mut c, mut f) = (gap as u32, 0u32);
-                for i in 0..40 {
-                    c = c << 8 | cells[i] as u32;
-                    f = f << 8 | front[i] as u32;
-                    line[i + 1] = (c >> shift) as u8;
-                    fg[i + 1] = (f >> shift) as u8;
+                // Patterns turned so that they are in place again after scrolling.
+                let turned = pat.map(|p| p.rotate_left(shift));
+                let mut cells = [0u8; 40];
+                let mut c = self.cells(mem, &turned, &mut cells) as u32;
+                for (o, &cell) in line[1..41].iter_mut().zip(&cells) {
+                    c = c << 8 | cell as u32;
+                    *o = (c >> shift) as u8;
                 }
             }
             if self.active != 0 {
+                let mut fg = [0u8; ROW_BYTES];
+                self.foreground(mem, &mut fg);
                 self.sprites(mem, &mut fg, Some((&mut line, &pat)));
             }
             line[0] = edge;
@@ -398,91 +442,98 @@ impl Vic {
         self.framebuffer[o..o + ROW_BYTES].copy_from_slice(&line);
     }
 
-    /// The 40 cells of a line before scrolling: pixels and foreground.
-    /// Returns the pattern for the gap that scrolling opens on the left.
-    fn cells(&self, mem: &RamArray, pat: &[u8; 9], out: &mut [u8; 40], front: &mut [u8; 40]) -> u8 {
+    /// Work out the tones for the colours in $D021 to $D024 again if they have changed.
+    fn mix(&mut self) {
         let r = &self.registers;
-        let tones = &self.tones;
+        let key = [r[0x21] & 15, r[0x22] & 15, r[0x23] & 15, r[0x24] & 15];
+        if self.mixed.key == Some(key) {
+            return;
+        }
+        let t = &self.tones;
+        let bg = key[0];
+        let shared = t.four([bg, key[1], key[2], bg]);
+        self.mixed = Mixed {
+            key: Some(key),
+            papers: key.map(|c| t.paper(c)),
+            ink: core::array::from_fn(|i| core::array::from_fn(|c| t.ink(c as u8, key[i]))),
+            shared: [shared[1], shared[2]],
+            own: core::array::from_fn(|c| t.four([bg, key[1], key[2], c as u8])[3]),
+        };
+    }
+
+    /// The 40 cells of a line before scrolling. Returns the pattern for the
+    /// gap that scrolling opens on the left.
+    fn cells(&mut self, mem: &RamArray, pat: &[u8; 9], out: &mut [u8; 40]) -> u8 {
+        self.mix();
+        let r = &self.registers;
+        let mixed = &self.mixed;
         let p = |t: u8| pat[t as usize];
         let (ecm, bmm, mcm) = (r[0x11] & 0x40 != 0, r[0x11] & 0x20 != 0, r[0x16] & 0x10 != 0);
-        let bg = r[0x21] & 15;
-        let paper = p(tones.paper(bg));
+        let paper = p(mixed.papers[0]);
         if ecm && (bmm || mcm) {
-            // An invalid mode shows black, though sprites still see what's there.
-            let mut wide = [0u8; ROW_BYTES];
-            self.foreground(mem, &mut wide);
-            front.copy_from_slice(&wide[1..41]);
-            out.fill(0);
+            out.fill(0); // an invalid mode shows black
             return 0;
         }
         if !self.display {
             let g = mem[self.at(if ecm { 0x39FF } else { 0x3FFF })];
-            let ink = p(tones.ink(0, bg));
+            let ink = p(mixed.ink[0][0]);
             out.fill(g & ink | !g & paper);
-            front.fill(g);
             return paper;
         }
         let base = (r[0x18] as usize & 0x0E) << 10;
         let rc = self.rc;
-        let cells = out.iter_mut().zip(front.iter_mut()).zip(self.matrix.iter().zip(&self.colors));
+        let cells = out.iter_mut().zip(self.matrix.iter().zip(&self.colors));
         if bmm {
-            let base = base & 0x2000;
+            let base = base & 0x2000 | rc;
             let vc = self.vc_base;
             if !mcm {
                 let mut last = (0u16, (0u8, 0u8));
-                last.1 = { let (a, b) = tones.pair(0, 0); (p(a), p(b)) };
-                for (i, ((o, f), (&m, _))) in cells.enumerate() {
-                    let g = mem[self.at(base | (vc + i & 0x3FF) << 3 | rc)];
+                last.1 = { let (a, b) = self.tones.pair(0, 0); (p(a), p(b)) };
+                for (i, (o, (&m, _))) in cells.enumerate() {
+                    let g = mem[self.at(base | (vc + i & 0x3FF) << 3)];
                     if m as u16 != last.0 {
-                        let (a, b) = tones.pair(m >> 4, m & 15);
+                        let (a, b) = self.tones.pair(m >> 4, m & 15);
                         last = (m as u16, (p(a), p(b)));
                     }
                     *o = g & last.1 .0 | !g & last.1 .1;
-                    *f = g;
                 }
                 return paper;
             }
-            let own: [u8; 16] = core::array::from_fn(|c| p(tones.tone(c as u8)));
-            let p0 = own[bg as usize];
-            for (i, ((o, f), (&m, &c))) in cells.enumerate() {
-                let (h, l) = pairs(mem[self.at(base | (vc + i & 0x3FF) << 3 | rc)]);
+            let own: [u8; 16] = core::array::from_fn(|c| p(self.tones.tone(c as u8)));
+            let p0 = own[r[0x21] as usize & 15];
+            for (i, (o, (&m, &c))) in cells.enumerate() {
+                let g = mem[self.at(base | (vc + i & 0x3FF) << 3)];
+                let (h, l) = pairs(g);
                 *o = h & (l & own[c as usize & 15] | !l & own[m as usize & 15]) | !h & (l & own[m as usize >> 4] | !l & p0);
-                *f = h;
             }
             return p0;
         }
-        let ink: [u8; 16] = core::array::from_fn(|c| p(tones.ink(c as u8, bg)));
+        // What to turn over in the paper for each colour of letter.
+        let ink: [u8; 16] = core::array::from_fn(|c| p(mixed.ink[0][c]) ^ paper);
         // A character set is 2 KB and never straddles the ROM's window.
-        let set = self.at(base) + rc;
+        let set = self.at(base);
+        let set: &[u8; 0x800] = mem[set..set + 0x800].try_into().unwrap();
         if ecm {
-            let papers: [u8; 4] = core::array::from_fn(|i| p(tones.paper(r[0x21 + i])));
-            for ((o, f), (&m, &c)) in cells {
-                let g = mem[set + (m as usize & 0x3F) * 8];
+            for (o, (&m, &c)) in cells {
+                let g = set[(m as usize & 0x3F) << 3 | rc];
                 let which = m as usize >> 6;
-                let i = if which == 0 { ink[c as usize & 15] } else { p(tones.ink(c, r[0x21 + which])) };
-                *o = g & i | !g & papers[which];
-                *f = g;
+                *o = g & p(mixed.ink[which][c as usize & 15]) | !g & p(mixed.papers[which]);
             }
         } else if mcm {
-            let shared = tones.four([bg, r[0x22], r[0x23], bg]);
-            let (p1, p2) = (p(shared[1]), p(shared[2]));
-            let own: [u8; 8] = core::array::from_fn(|c| p(tones.four([bg, r[0x22], r[0x23], c as u8])[3]));
-            for ((o, f), (&m, &c)) in cells {
-                let g = mem[set + m as usize * 8];
+            let (p1, p2) = (p(mixed.shared[0]), p(mixed.shared[1]));
+            let own: [u8; 8] = core::array::from_fn(|c| p(mixed.own[c]));
+            for (o, (&m, &c)) in cells {
+                let g = set[(m as usize) << 3 | rc];
                 if c & 8 == 0 {
-                    *o = g & ink[c as usize & 7] | !g & paper;
-                    *f = g;
+                    *o = g & ink[c as usize & 7] ^ paper;
                 } else {
                     let (h, l) = pairs(g);
                     *o = h & (l & own[c as usize & 7] | !l & p2) | !h & (l & p1 | !l & paper);
-                    *f = h;
                 }
             }
         } else {
-            for ((o, f), (&m, &c)) in cells {
-                let g = mem[set + m as usize * 8];
-                *o = g & ink[c as usize & 15] | !g & paper;
-                *f = g;
+            for (o, (&m, &c)) in cells {
+                *o = set[(m as usize) << 3 | rc] & ink[c as usize & 15] ^ paper;
             }
         }
         paper
@@ -869,6 +920,13 @@ mod tests {
 
     #[test]
     fn raster_register_and_interrupt() {
+        let mut m = C64Memory::new();
+        for now in 0..FRAME_CYCLES + 10 {
+            assert_eq!(m.vic.raster_line(now), now / LINE_CYCLES % LINES);
+            if now % 40 == 0 && m.vic.line_at <= now {
+                m.vic.next_line(&m.ram);
+            }
+        }
         let mut m = C64Memory::new();
         m.vic.write(0x12, 100, 0);
         m.vic.write(0x1A, 1, 0);

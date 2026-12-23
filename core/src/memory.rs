@@ -179,9 +179,11 @@ impl C64Memory {
 
     fn cia1_port_b(&self) -> u8 {
         let (a, mut b) = (self.cia1.out_a() & !self.joystick[1], self.cia1.out_b() & !self.joystick[0]);
-        for (col, rows) in self.keys.iter().enumerate() {
-            if a & 1 << col == 0 {
-                b &= rows;
+        if self.keys != [0xFF; 8] {
+            for (col, rows) in self.keys.iter().enumerate() {
+                if a & 1 << col == 0 {
+                    b &= rows;
+                }
             }
         }
         b
@@ -206,7 +208,9 @@ impl C64Memory {
                     self.cia1_port_a()
                 }
                 1 => {
-                    self.cia1.sync(now); // timers may be on its pins
+                    if self.cia1.pins() {
+                        self.cia1.sync(now);
+                    }
                     if self.cia1.out_a() == 0xFF {
                         self.watch.port1 += 1;
                     }
@@ -244,6 +248,10 @@ impl C64Memory {
             }
             8..=11 => {
                 self.vic.color_ram[addr as usize & 0x3FF] = val & 15;
+                return false;
+            }
+            12 if reg & 15 < 4 => {
+                self.cia1.write_port(reg & 15, val);
                 return false;
             }
             12 => self.cia1.write(reg, val, now),
@@ -336,7 +344,7 @@ impl MemAccess for C64Memory {
     #[inline(always)]
     fn read(&mut self, addr: u16, now: i32) -> u8 {
         let o = self.map[addr as usize >> 12];
-        if o == IO { self.io_read(addr, now) } else { self.ram[addr as usize + o as usize] }
+        if o == IO { self.io_read(addr, now) } else { self.byte(addr as usize + o as usize) }
     }
 
     #[inline(always)]
@@ -372,7 +380,14 @@ impl MemAccess for C64Memory {
     }
 
     #[inline(always)]
-    fn byte(&self, at: usize) -> u8 { self.ram[at] }
+    fn byte(&self, at: usize) -> u8 {
+        debug_assert!(at < self.ram.len());
+        // SAFETY: `at` is an address (below $10000) plus the map's offset for its
+        // page, or up to two past what `code` gave. Offsets lead to the end of the
+        // ROMs at most ($FFFF + KERNAL, $DFFF + characters), `code` never gives
+        // the last two bytes of a page, and SCRATCH has room for three.
+        unsafe { *self.ram.get_unchecked(at) }
+    }
 
     #[inline(always)]
     fn low(&mut self, addr: u16) -> u8 { self.ram[addr as usize] }
@@ -393,6 +408,67 @@ impl MemAccess for C64Memory {
     fn limit(&self) -> i32 { self.limit }
 
     fn irq_line(&self) -> bool { self.cia1.irq | self.vic.irq }
+
+    fn still_until(&mut self, from: u16, to: u16, since: i32, now: i32) -> i32 {
+        // A straight run of plain loads, compares and stores up to the branch.
+        // Loads must be of something that stays as it is, and stores must not
+        // be to anything it loads: then each round stores the same again.
+        let mut until = i32::MAX;
+        let (mut loads, mut stores) = ([0u16; 4], [0u16; 4]);
+        let (mut nl, mut ns) = (0, 0);
+        let mut pc = from;
+        if to <= from || !(3..=20).contains(&(to - from)) {
+            return now;
+        }
+        while pc != to - 2 {
+            if pc > to - 2 {
+                return now;
+            }
+            let op = self.peek(pc);
+            let (lo, hi) = (self.peek(pc + 1), self.peek(pc.wrapping_add(2)));
+            let (addr, len) = match op {
+                // # AND CMP CPX CPY EOR LDA LDX LDY ORA; transfers and flags; NOP
+                0x29 | 0xC9 | 0xE0 | 0xC0 | 0x49 | 0xA9 | 0xA2 | 0xA0 | 0x09 => (None, 2),
+                0xAA | 0xA8 | 0x8A | 0x98 | 0x18 | 0x38 | 0xEA => (None, 1),
+                0x25 | 0xC5 | 0xE4 | 0xC4 | 0x45 | 0xA5 | 0xA6 | 0xA4 | 0x05 | 0x24 | 0x85 | 0x86 | 0x84 => (Some(lo as u16), 2),
+                0x2D | 0xCD | 0xEC | 0xCC | 0x4D | 0xAD | 0xAE | 0xAC | 0x0D | 0x2C | 0x8D | 0x8E | 0x8C => {
+                    (Some(u16::from_le_bytes([lo, hi])), 3)
+                }
+                _ => return now,
+            };
+            if let Some(a) = addr {
+                let io = a as u32 >> 12 == self.io_page;
+                if matches!(op, 0x84..=0x86 | 0x8C..=0x8E) {
+                    if io || a < 2 || ns == 4 {
+                        return now;
+                    }
+                    stores[ns] = a;
+                    ns += 1;
+                } else {
+                    if io {
+                        let steady = match a >> 8 & 15 {
+                            0..=3 => match a & 0x3F {
+                                0x11 | 0x12 => self.vic.line_end(since, now),
+                                0x1E | 0x1F => now, // reading clears them
+                                _ => i32::MAX,
+                            },
+                            8..=11 => i32::MAX,
+                            12 if a & 15 < 2 && !self.cia1.pins() => i32::MAX,
+                            _ => now,
+                        };
+                        until = until.min(steady);
+                    }
+                    if nl == 4 {
+                        return now;
+                    }
+                    loads[nl] = a;
+                    nl += 1;
+                }
+            }
+            pc += len;
+        }
+        if stores[..ns].iter().any(|s| loads[..nl].contains(s) || (from..to).contains(s)) { now } else { until }
+    }
 }
 
 #[cfg(test)]
@@ -508,5 +584,70 @@ mod tests {
         // The struct itself must be small (stack safety on Xous: 32 KiB).
         assert!(std::mem::size_of::<C64Memory>() < 1024);
         assert!(std::mem::size_of::<crate::machine::Machine>() < 2048);
+    }
+
+    /// The same bus without the short cut for loops.
+    struct Plain(C64Memory);
+
+    impl MemAccess for Plain {
+        fn read(&mut self, a: u16, now: i32) -> u8 { self.0.read(a, now) }
+        fn write(&mut self, a: u16, v: u8, now: i32) -> bool { self.0.write(a, v, now) }
+        fn write_back(&mut self, a: u16, v: u8, now: i32) { self.0.write_back(a, v, now) }
+        fn code(&mut self, pc: u16) -> usize { self.0.code(pc) }
+        fn byte(&self, at: usize) -> u8 { self.0.byte(at) }
+        fn low(&mut self, a: u16) -> u8 { self.0.low(a) }
+        fn set_low(&mut self, a: u16, v: u8) { self.0.set_low(a, v) }
+        fn limit(&self) -> i32 { self.0.limit() }
+        fn irq_line(&self) -> bool { self.0.irq_line() }
+    }
+
+    #[test]
+    fn skipping_round_a_waiting_loop_changes_nothing() {
+        let loops: [&[u8]; 12] = [
+            &[0xAD, 0x12, 0xD0, 0xC9, 0x80, 0xD0, 0xF9],             // wait for a line
+            &[0xAD, 0x11, 0xD0, 0x10, 0xFB],                         // or for the bottom
+            &[0xCD, 0x12, 0xD0, 0xF0, 0xFB],                         // or for the next line
+            &[0xAD, 0x01, 0xDC, 0xC9, 0xFF, 0xF0, 0xF9],             // a key
+            &[0xA5, 0x20, 0xF0, 0xFC],                               // a flag
+            &[0xA5, 0x20, 0x85, 0x21, 0x8D, 0x00, 0x05, 0xF0, 0xF7], // stores of the same
+            &[0xA5, 0x20, 0xA6, 0x21, 0x86, 0x20, 0x85, 0x21, 0x4C, 0x00, 0xC0], // a swap
+            &[0xAD, 0x1B, 0xD4, 0x10, 0xFB],                         // the noise register
+            &[0xAD, 0x04, 0xDC, 0xD0, 0xFB],                         // a timer
+            &[0xE6, 0x20, 0xD0, 0xFC],
+            &[0xA5, 0x20, 0x29, 0x00, 0x85, 0x20, 0xF0, 0xF8],       // loads what it stores
+            &[0xAD, 0x19, 0xD0, 0x29, 0x01, 0xF0, 0xF9],             // the raster flag
+        ];
+        for (i, code) in loops.iter().enumerate() {
+            for start in [0, 7, 1000, 7950] {
+                let mut a = C64Memory::new();
+                a.write(0xDC04, 0x34, 0);
+                a.write(0xDC0E, 0x11, 0);
+                a.write(0xD012, 150, 0);
+                a.ram[0xC000..0xC000 + code.len()].copy_from_slice(code);
+                a.ram[0xC000 + code.len()] = 0xEE; // INC $0600, JMP back
+                a.ram[0xC001 + code.len()..0xC006 + code.len()].copy_from_slice(&[0x00, 0x06, 0x4C, 0x00, 0xC0]);
+                let mut b = C64Memory::new();
+                let mut s = State::writer();
+                a.state(&mut s);
+                let bytes = s.finish();
+                b.state(&mut State::reader(&bytes));
+                let mut b = Plain(b);
+                let (mut p, mut q) = (crate::cpu::Cpu::new(), crate::cpu::Cpu::new());
+                (p.pc, q.pc) = (0xC000, 0xC000);
+                (p.clock, q.clock) = (start, start);
+                for _ in 0..400 {
+                    a.events(&mut p.clock);
+                    b.0.events(&mut q.clock);
+                    let l = a.limit;
+                    p.run(&mut a, l);
+                    q.run(&mut b, l);
+                    assert_eq!((p.pc, p.clock, p.a, p.p), (q.pc, q.clock, q.a, q.p), "loop {i} from {start}");
+                    if p.clock > 19_000 {
+                        break;
+                    }
+                }
+                assert!(a.ram[..0x1_0000] == b.0.ram[..0x1_0000], "loop {i}");
+            }
+        }
     }
 }

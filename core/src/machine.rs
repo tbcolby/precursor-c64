@@ -66,7 +66,6 @@ pub struct Machine {
     pub cpu: Cpu,
     pub bus: C64Memory,
     keys: KeyQueue,
-    /// Keys to hold while others are typed (C=, CTRL).
     pub joystick: Joystick,
     /// Joystick port in use: 0 is port 1, 1 is port 2. None: no joystick.
     pub port: Option<usize>,
@@ -280,6 +279,12 @@ impl Machine {
 
     /// The RESTORE key, which interrupts whatever is running.
     pub fn press_restore(&mut self) { self.restore_frames = 3; }
+
+    /// RUN/STOP held while RESTORE is hit: back to the prompt.
+    pub fn press_stop_restore(&mut self) {
+        self.press_char(keyboard::RUN_STOP_CHAR);
+        self.press_restore();
+    }
 
     /// Let go of all keys and the joystick.
     pub fn release_all(&mut self) {
