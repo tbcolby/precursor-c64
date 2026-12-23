@@ -98,10 +98,8 @@ impl Tones {
         let paper = self.paper(bg);
         if fg == bg {
             paper
-        } else if paper == 0 {
-            8 // also for a darker colour: there is nothing below black
-        } else if LUMA[fg as usize] > LUMA[bg as usize] && paper < 8 {
-            8
+        } else if paper == 0 || LUMA[fg as usize] > LUMA[bg as usize] && paper < 8 {
+            8 // on black also for a darker colour: there is nothing below black
         } else {
             0
         }

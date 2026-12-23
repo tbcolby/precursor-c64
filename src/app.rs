@@ -491,7 +491,7 @@ impl App {
         if plain {
             (b, k) = (None, None);
         }
-        let mut m = Box::new(Machine::with_roms(&RomSet {
+        let m = Box::new(Machine::with_roms(&RomSet {
             basic: b.as_deref(),
             kernal: k.as_deref(),
             chargen: c.as_deref(),
@@ -990,7 +990,8 @@ impl App {
         }
         // The first time a program is seen reading a joystick, be one.
         let guess = m.guessed_port();
-        let found = self.setup.stick.is_none() && self.stick == Stick::Keys && guess.is_some();
+        let keys = self.by().is_some_and(|b| b.arrows.is_some());
+        let found = !keys && self.setup.stick.is_none() && self.stick == Stick::Keys && guess.is_some();
         self.keep_best();
         self.keep_disk();
         if draw || self.warp {
