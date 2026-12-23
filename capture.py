@@ -17,15 +17,18 @@ def run(ctl, outdir) -> int:
             failures += 1
 
     shot("01_menu.png")
-    ctl.timed_key("Down", after=1.0)   # past any stored games: "Boot C64 (no game)"
-    ctl.timed_key("Down", after=1.0)
-    ctl.inject_line("")                # Enter: boot the built-in stub machine
-    ctl.sleep(3.0)
-    shot("02_stub_banner.png")         # banner and READY. from the built-in stub
-    ctl.inject_string("hello")         # the stub has no keyboard scan: screen must not change
-    ctl.sleep(1.0)
-    shot("03_after_keys.png")
+    ctl.inject_line("")                # Enter: Snake
+    ctl.sleep(4.0)
+    shot("02_snake.png")
+    ctl.inject_string("d")             # any key starts it
+    ctl.sleep(2.0)
+    shot("03_snake_moving.png")
     ctl.timed_key("F4", after=1.0)     # back to the menu
-    shot("04_menu_again.png")
+    ctl.timed_key("Down", after=0.5)
+    ctl.timed_key("Down", after=0.5)
+    ctl.inject_line("")                # Plasma
+    ctl.sleep(6.0)
+    shot("04_plasma.png")
+    ctl.timed_key("F4", after=1.0)     # back to the menu
     ctl.timed_key("F4", after=1.0)     # leave the app
     return failures

@@ -65,7 +65,7 @@ fn listen(cid: CID, op: usize, armed: Arc<AtomicBool>, slot: Arc<Mutex<Option<Ou
         Ok(l) => l,
         Err(e) => {
             log::error!("import bind failed: {e}");
-            post(cid, op, &slot, Err(format!("Couldn't listen on port {PORT}")));
+            post(cid, op, &slot, Err(format!("Couldn't listen on port {PORT}. Is the Precursor on a network?")));
             return;
         }
     };
@@ -87,21 +87,21 @@ fn read_import(mut stream: TcpStream) -> Outcome {
     let mut chunk = [0u8; 2048];
     loop {
         if start.elapsed() > TOTAL_DEADLINE {
-            return Err("Import timed out".into());
+            return Err("The sender stopped before the end. Try again.".into());
         }
         match stream.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => {
                 buf.extend_from_slice(&chunk[..n]);
                 if buf.len() > MAX_IMPORT {
-                    return Err("Import too large".into());
+                    return Err("The file is bigger than 64 KB, so it can't be a C64 program.".into());
                 }
             }
             Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
-                return Err("Import timed out".into());
+                return Err("The sender stopped before the end. Try again.".into());
             }
-            Err(_) => return Err("Read failed".into()),
+            Err(_) => return Err("The connection broke before the end. Try again.".into()),
         }
     }
-    parse_import(&buf).map_err(|e| format!("Rejected: {e:?}"))
+    parse_import(&buf).map_err(|e| e.text())
 }
