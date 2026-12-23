@@ -32,7 +32,7 @@ impl Best {
 }
 
 /// The order of the programs on the menu. Their numbers never change.
-pub const MENU: &[usize] = &[4, 0, 2, 1, 3];
+pub const MENU: &[usize] = &[4, 5, 0, 6, 2, 1, 3];
 
 pub static BUILTINS: &[Builtin] = &[
     Builtin {
@@ -79,6 +79,24 @@ pub static BUILTINS: &[Builtin] = &[
         best: Some(Best { at: 0x02A8, len: 5 }),
         port: Some(1),
         feel: Feel::Tap,
+    },
+    Builtin {
+        name: "Swarm",
+        about: "Thirty of them come down, and from the second wave on some dive at you. The upper ones are worth more. One shot at a time, so aim.",
+        keys: "Left and right set the ship moving, the same key again stops it. Space fires",
+        prg: include_bytes!("../programs/swarm.prg"),
+        best: Some(Best { at: 0x02A8, len: 5 }),
+        port: Some(1),
+        feel: Feel::Stay,
+    },
+    Builtin {
+        name: "Raster show",
+        about: "Colour bars, twenty-four sprites from a chip that has eight, and a line of text that glides by.",
+        keys: "Nothing to press, just watch",
+        prg: include_bytes!("../programs/raster.prg"),
+        best: None,
+        port: None,
+        feel: Feel::Hold,
     },
 ];
 
@@ -301,5 +319,64 @@ mod tests {
         assert!(row(&m, 2).contains("A NEW BEST"), "{}", row(&m, 2));
         assert_eq!(score(&m, 0x02A8), score(&m, 0x02B0));
         assert_eq!(m.halt_reason(), None);
+    }
+
+    #[test]
+    fn swarm_can_be_played_for_minutes_and_keeps_the_best() {
+        use crate::memory::joy::{FIRE, LEFT, RIGHT};
+        let mut m = start("Swarm");
+        m.port = Some(1);
+        m.joystick.feel = Feel::Tap;
+        wait(&mut m, 30);
+        m.push_stick(FIRE);
+        wait(&mut m, 10);
+        let (mut frames, mut wave) = (0, 0);
+        while m.bus.ram[0x15] > 0 && frames < 40_000 {
+            m.frame();
+            frames += 1;
+            let r = &m.bus.ram;
+            wave = wave.max(r[0x14]);
+            let ship = r[0x16] as i32 + 6;
+            // Out of the way of the lowest bomb near by, else under the nearest one.
+            let bomb = (1..5).filter(|&i| (110..185).contains(&r[0x48 + i])).map(|i| r[0x40 + i] as i32 - ship).find(|d| d.abs() < 11);
+            let diver = (r[0x29] == 1 && r[0x2B] > 130).then(|| r[0x2A] as i32 + 6 - ship).filter(|d| d.abs() < 16);
+            let target = (0..30)
+                .filter(|&i| (1..4).contains(&r[0x340 + i]))
+                .map(|i| r[0x18] as i32 + (i as i32 % 6) * 17 + 6 - ship + if r[0x1A] < 128 { 3 } else { -3 })
+                .min_by_key(|d| d.abs());
+            let go = match bomb.or(diver) {
+                Some(d) if ship < 30 && d > 0 || d <= 0 && ship < 150 => 1,
+                Some(_) => -1,
+                None => target.map_or(0, |d| if d.abs() > 3 { d.signum() } else { 0 }),
+            };
+            if go != 0 && frames % 3 == 0 {
+                m.push_stick(if go > 0 { RIGHT } else { LEFT });
+            }
+            if frames % 8 == 0 && target.is_some_and(|d| d.abs() < 6) {
+                m.push_stick(FIRE);
+            }
+        }
+        let score = |m: &Machine, at: usize| (0..5).fold(0u32, |v, i| v * 10 + m.bus.ram[at + i] as u32);
+        eprintln!("wave {wave}, {frames} frames, score {}", score(&m, 0x02B0));
+        assert!(wave >= 2 && frames > 3000 && score(&m, 0x02B0) > 1000, "wave {wave}");
+        wait(&mut m, 20);
+        assert_eq!(score(&m, 0x02A8), score(&m, 0x02B0));
+        assert_eq!(m.halt_reason(), None);
+    }
+
+    #[test]
+    fn the_raster_show_shows_24_sprites() {
+        let mut m = start("Raster show");
+        wait(&mut m, 200);
+        for _ in 0..200 {
+            m.frame();
+            // Balls are at least 14 pixels of light in the rows where they are widest.
+            let fb = m.framebuffer();
+            let lit = |y: usize| fb[y * 42..y * 42 + 42].iter().map(|b| b.count_ones()).sum::<u32>();
+            for top in [130, 159, 188] {
+                let most = (top..top + 24).map(|l| lit(l - 39)).max().unwrap();
+                assert!(most > 8 * 13, "row at {top}: {most}");
+            }
+        }
     }
 }

@@ -18,7 +18,7 @@ for m,b in dict(ora=0x01,**{'and':0x21},eor=0x41,adc=0x61,sta=0x81,lda=0xA1,cmp=
     if m!='sta': o(m,im=b+8)
 o('ldx',im=0xA2,zp=0xA6,ab=0xAE,aby=0xBE);o('ldy',im=0xA0,zp=0xA4,ab=0xAC,abx=0xBC,zpx=0xB4)
 o('stx',zp=0x86,ab=0x8E);o('sty',zp=0x84,ab=0x8C)
-o('inc',zp=0xE6,ab=0xEE);o('dec',zp=0xC6,ab=0xCE);o('cpx',im=0xE0,zp=0xE4);o('cpy',im=0xC0,zp=0xC4)
+o('inc',zp=0xE6,ab=0xEE);o('dec',zp=0xC6,ab=0xCE);o('cpx',im=0xE0,zp=0xE4,ab=0xEC);o('cpy',im=0xC0,zp=0xC4,ab=0xCC)
 o('asl',ac=0x0A,zp=6);o('lsr',ac=0x4A,zp=0x46);o('rol',ac=0x2A,zp=0x26);o('ror',ac=0x6A,zp=0x66)
 o('asl',ab=0x0E,zpx=0x16,abx=0x1E);o('lsr',ab=0x4E,zpx=0x56);o('rol',ab=0x2E);o('ror',ab=0x6E);o('sty',zpx=0x94);o('stx',zpy=0x96);o('ldx',zpy=0xB6);o('inc',zpx=0xF6);o('dec',zpx=0xD6)
 o('inc',abx=0xFE);o('dec',abx=0xDE);o('jmp',ab=0x4C);o('jsr',ab=0x20);o('bit',ab=0x2C,zp=0x24)
@@ -54,6 +54,8 @@ def asm(src,org=0x0810):
             if mn=='.byte':
                 for q in a.split(','): out.append(ev(q,ps)&255); pc+=1
                 continue
+            if mn[0]=='j' and 'b'+mn[1:] in BR:   # jne, jeq...: a branch that reaches everywhere
+                v=ev(a,ps); out+=bytes([BR['b'+mn[1:]]^0x20,3,0x4C,v&255,v>>8&255]); pc+=5; continue
             if mn in BR:
                 d=ev(a,ps)-(pc+2)
                 if ps: assert -128<=d<128,(ln,d)
@@ -930,5 +932,5 @@ rowl: '''+by([(0x400+40*i)&255 for i in range(25)])+'''
 rowh: '''+by([(0x400+40*i)>>8 for i in range(25)]))
 exec(open(os.path.join(os.path.dirname(os.path.abspath(__file__)),'pictures.py')).read())
 B=os.path.dirname(os.path.abspath(__file__))
-for n,b in dict(rooftops=rooftops,snake=snake,maze=maze,plasma=plasma,rain=rain).items():
+for n,b in dict(rooftops=rooftops,swarm=swarm,raster=raster,snake=snake,maze=maze,plasma=plasma,rain=rain).items():
     open(f'{B}/{n}.prg','wb').write(b); print(n,len(b),'bytes, ends at',hex(0x801+len(b)-2))

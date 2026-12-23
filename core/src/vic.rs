@@ -78,8 +78,6 @@ pub struct Vic {
     second: u8,
     hit_sprites: u8,
     hit_background: u8,
-    /// Lines on which a sprite was drawn, for finding out what a program does.
-    pub sprite_lines: u32,
 }
 
 impl Default for Vic {
@@ -129,7 +127,6 @@ impl Vic {
             second: 0,
             hit_sprites: 0,
             hit_background: 0,
-            sprite_lines: 0,
         };
         for (r, b) in [(0x11, 0x1B), (0x16, 0x08), (0x18, 0x14), (0x20, 0x0E), (0x21, 0x06)] {
             v.registers[r] = b;
@@ -250,7 +247,6 @@ impl Vic {
         }
         self.line = 0;
         self.line_at = LINE_AT;
-        self.sprite_lines = 0;
     }
 
     pub fn bg_color(&self) -> u8 { self.registers[0x21] & 0x0F }
@@ -344,7 +340,6 @@ impl Vic {
             }
         }
         if self.active != 0 {
-            self.sprite_lines += 1;
             let mut gap = true;
             for n in 0..8 {
                 let bit = 1u8 << n;
