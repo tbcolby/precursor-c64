@@ -111,6 +111,8 @@ pub struct Disk {
     tape: bool,
     /// Sectors changed since the image was opened, by number.
     changed: Vec<u16>,
+    /// Written to since [`Disk::take_dirty`] was last asked.
+    dirty: bool,
     /// Name of the last file loaded, for `*`.
     last: Option<Vec<u8>>,
 }
@@ -143,7 +145,7 @@ impl Disk {
         } else if !matches!(image.len(), D64_LEN | 175_531 | D64_40 | 197_376) {
             return Err(DiskError::Size(image.len()));
         }
-        let disk = Disk { image, tape, changed: Vec::new(), last: None };
+        let disk = Disk { image, tape, changed: Vec::new(), dirty: false, last: None };
         if disk.entries().iter().any(|e| e.is_program()) || !tape { Ok(disk) } else { Err(DiskError::Empty) }
     }
 
@@ -377,6 +379,7 @@ impl Disk {
         let mut new = self.clone();
         new.write_file(name, file)?;
         *self = new;
+        self.dirty = true;
         Ok(())
     }
 
@@ -447,6 +450,9 @@ impl Disk {
         Ok(())
     }
 
+    /// Has it been written to since this was last asked?
+    pub fn take_dirty(&mut self) -> bool { core::mem::take(&mut self.dirty) }
+
     pub fn is_changed(&self) -> bool { !self.changed.is_empty() }
 
     /// The changed sectors: two bytes of number and 256 of data for each.
@@ -497,7 +503,7 @@ impl Disk {
         b[0x90..0x90 + n].copy_from_slice(&name[..n]);
         b[0xA2..0xA7].copy_from_slice(b"XO\xA02A");
         b[SECTOR + 1] = 0xFF;
-        Disk { image, tape: false, changed: Vec::new(), last: None }
+        Disk { image, tape: false, changed: Vec::new(), dirty: false, last: None }
     }
 
     pub fn image(&self) -> &[u8] { &self.image }

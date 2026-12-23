@@ -1,20 +1,39 @@
-//! .PRG parsing and the TCP import wire format.
+//! .PRG parsing, telling file types apart, and the TCP import wire format.
 //!
 //! Import protocol (unchanged from earlier versions): one line with a name,
 //! `\n`, then the raw bytes. Names are validated; ROM images are accepted
 //! under the reserved names `rom:basic`, `rom:kernal` and `rom:chargen` and
 //! must have the exact size.
 
+use crate::disk::{Disk, DiskError, MAX_IMAGE};
 use crate::memory::{BASIC_LEN, CHARGEN_LEN, KERNAL_LEN};
 
 /// Largest PRG accepted (the whole address space).
 pub const MAX_PRG: usize = 65536 + 2;
 /// Longest name line accepted.
 pub const MAX_NAME: usize = 32;
-/// Largest total import payload (name line + data).
-pub const MAX_IMPORT: usize = MAX_PRG + MAX_NAME + 2;
+/// Largest total import payload (name line + data): a disk image.
+pub const MAX_IMPORT: usize = MAX_IMAGE + MAX_NAME + 2;
 /// Lowest load address accepted: below this are the zero page and the stack.
 pub const MIN_LOAD: u16 = 0x0200;
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum FileKind {
+    Prg,
+    /// A .d64 or .t64: something with a directory.
+    Disk,
+}
+
+/// What a file is, by what's in it. A .p00 is a .prg with a header.
+pub fn file_kind(file: &[u8]) -> FileKind {
+    let tape = file.len() >= 96 && file.starts_with(b"C64") && matches!(file[3], b' ' | b'S' | b'-');
+    if tape || file.len() > MAX_PRG { FileKind::Disk } else { FileKind::Prg }
+}
+
+/// The program in a .prg or .p00 file.
+fn without_header(file: &[u8]) -> &[u8] {
+    if file.starts_with(b"C64File\0") { file.get(26..).unwrap_or(&[]) } else { file }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PrgError {
@@ -46,6 +65,7 @@ pub struct Prg<'a> {
 
 impl<'a> Prg<'a> {
     pub fn parse(file: &'a [u8]) -> Result<Prg<'a>, PrgError> {
+        let file = without_header(file);
         if file.len() < 3 {
             return Err(PrgError::TooShort);
         }
@@ -135,6 +155,7 @@ pub enum ImportError {
     NoName,
     BadName,
     BadPrg(PrgError),
+    BadDisk(DiskError),
     BadRomSize { kind: RomKind, got: usize },
 }
 
@@ -143,7 +164,7 @@ impl ImportError {
     pub fn text(&self) -> String {
         match self {
             ImportError::Empty => "Nothing arrived.".into(),
-            ImportError::TooLarge => "The file is bigger than 64 KB, so it can't be a C64 program.".into(),
+            ImportError::TooLarge => "The file is bigger than any .prg, .t64 or .d64 this app can use.".into(),
             ImportError::NoName => {
                 "The name is missing. Send one line with a name first, then the file, as on the import screen.".into()
             }
@@ -153,6 +174,7 @@ impl ImportError {
                     .into()
             }
             ImportError::BadPrg(e) => e.text(),
+            ImportError::BadDisk(e) => e.text(),
             ImportError::BadRomSize { kind, got } => {
                 format!("A {} ROM is exactly {} bytes. This file has {got}.", kind.key().to_uppercase(), kind.expected_len())
             }
@@ -198,7 +220,14 @@ pub fn parse_import(buf: &[u8]) -> Result<Import, ImportError> {
     if !valid_name(name) {
         return Err(ImportError::BadName);
     }
-    Prg::parse(data).map_err(ImportError::BadPrg)?;
+    match file_kind(data) {
+        FileKind::Prg => {
+            Prg::parse(data).map_err(ImportError::BadPrg)?;
+        }
+        FileKind::Disk => {
+            Disk::open(data.to_vec()).map_err(ImportError::BadDisk)?;
+        }
+    }
     Ok(Import::Game { name: name.to_string(), file: data.to_vec() })
 }
 
@@ -308,5 +337,37 @@ mod tests {
         let mut short = b"rom:kernal\n".to_vec();
         short.extend(vec![0u8; 100]);
         assert_eq!(parse_import(&short), Err(ImportError::BadRomSize { kind: RomKind::Kernal, got: 100 }));
+    }
+
+    #[test]
+    fn disks_and_p00_files_are_told_apart() {
+        let d = Disk::blank(b"X");
+        assert_eq!(file_kind(d.image()), FileKind::Disk);
+        let mut buf = b"a.d64\n".to_vec();
+        buf.extend_from_slice(d.image());
+        assert!(matches!(parse_import(&buf), Ok(Import::Game { .. })));
+        buf.push(0);
+        assert_eq!(parse_import(&buf), Err(ImportError::BadDisk(DiskError::Size(174_849))));
+        let mut p = b"C64File\0NAME".to_vec();
+        p.resize(26, 0);
+        p.extend_from_slice(&[0x00, 0xC0, 7]);
+        assert_eq!(Prg::parse(&p).unwrap(), Prg { load: 0xC000, data: &[7] });
+        assert_eq!(Prg::parse(b"C64File\0"), Err(PrgError::TooShort));
+    }
+
+    #[test]
+    fn random_imports_never_panic() {
+        let mut x = 3u32;
+        for _ in 0..3000 {
+            let mut b: Vec<u8> = [&b"a\n"[..], b"b\nC64 tape", b"c\nC64File\0", b""][x as usize % 4].to_vec();
+            for _ in 0..x >> 8 & 0xFF {
+                x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                b.push((x >> 16) as u8);
+            }
+            x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            if let Err(e) = parse_import(&b) {
+                assert!(e.text().ends_with('.'));
+            }
+        }
     }
 }
