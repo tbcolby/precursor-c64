@@ -64,7 +64,7 @@ The whole 320x200 picture is shown with some of its border, one C64 pixel to one
 
 One C64 picture may take 20 ms. On an emulated Precursor, one takes 2 ms at the prompt, 4 to 7 ms in the built-in programs, and 10 ms in the heaviest scene made for the purpose (eight large multicolour sprites on every line, a busy processor). All of them ran at the full 50 pictures a second inside the machine.
 
-What reaches the glass depends on how much of it changes: about 20 pictures a second in Rooftops and Rain, 10 to 17 in Swarm, 9 in the raster show, and 3 in Maze, where every letter moves. The emulated processor has a perfect cache, so a real device will be slower.
+What reaches the glass depends on how much of it changes: 13 to 22 pictures a second in Rooftops, about 19 in Rain, 10 to 17 in Swarm, 10 in the raster show, 5 in Maze, where every letter moves, and 2 to 3 in that heaviest scene. The emulated processor has a perfect cache, so a real device will be slower.
 
 ## Importing
 
