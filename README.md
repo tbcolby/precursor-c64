@@ -48,7 +48,7 @@ ea6989ff5f90aaf2bbc0f1bf0b949f51602c0f061df50fbb495caa7b67bbe84f  2048.prg
 
 The two disk images they came from: `gladsheim-nomusic.d64` 85332e61bd79413a9097a0bef7354ed8b5db3811ba1a21422f1a09c1d460ad3e, `t2048.d64` aac11bf049eaa6f81a03f89d385fe08a7b6dc1e8f1e4b09d4beb5be16fd59448.
 
-Gladsheim and 2048 can save to their disk. The app makes them one, and keeps what they save. The arrows are the keys each game uses. After changing a file, run `cargo run --release --example pack` in `core`.
+Gladsheim saves its games to its disk (v, and l to load), and 2048 its best results when you answer n after a game. The app makes each a disk, and keeps what they save. The numbers in 2048 have an unusual zero: that is the game's own lettering. The arrows are the keys each game uses. After changing a file, run `cargo run --release --example pack` in `core`.
 
 ## Keys
 

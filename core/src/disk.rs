@@ -280,7 +280,9 @@ impl Disk {
             Some(i) => &name[i + 1..],
             None => name,
         };
-        let name = name.split(|&c| c == b',').next().unwrap_or(name);
+        let mut parts = name.split(|&c| c == b',');
+        let name = parts.next().unwrap_or(name);
+        let program = program && !parts.next().is_some_and(|p| matches!(p.first(), Some(b'S' | b'U')));
         if name.is_empty() {
             return Err(DiskError::NoName);
         }
@@ -394,6 +396,15 @@ impl Disk {
     fn write_file(&mut self, name: &[u8], kind: u8, file: &[u8]) -> Result<(), DiskError> {
         let replace = name.first() == Some(&b'@');
         let name = name.iter().position(|&c| c == b':').map_or(name, |i| &name[i + 1..]);
+        // "NAME,S,W" says what kind of file.
+        let mut parts = name.split(|&c| c == b',');
+        let name = parts.next().unwrap_or(name);
+        let kind = match parts.next().and_then(|p| p.first()) {
+            Some(b'S') => 1,
+            Some(b'P') => 2,
+            Some(b'U') => 3,
+            _ => kind,
+        };
         let name = &name[..name.len().min(16)];
         if name.is_empty() || name.iter().any(|c| matches!(c, b'*' | b'?' | b',' | 0xA0)) || file.is_empty() {
             return Err(DiskError::NoName);

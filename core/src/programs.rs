@@ -230,7 +230,7 @@ pub static BUILTINS: &[Builtin] = &[
     Builtin {
         name: "2048",
         about: "Slide the tiles. Two of the same become one of twice as much. How far do you get?",
-        keys: "F1 starts. Arrows slide, u takes back",
+        keys: "F1 starts. Arrows slide, u takes back, k ends. Answer n at the end to keep the best results",
         prg: include_bytes!("../games/2048.lz"),
         best: None,
         port: None,
@@ -692,6 +692,14 @@ mod tests {
             typed(&mut m, "asd");
         }
         assert!(m.framebuffer() != &before[..]);
+        // Until no move is left, and no other game: the best results are saved.
+        for _ in 0..200 {
+            typed(&mut m, "asdw");
+        }
+        typed(&mut m, "n");
+        wait(&mut m, 100);
+        let e = m.disk.as_ref().unwrap().entries();
+        assert_eq!((e.len(), e[1].label().as_str(), e[1].kind), (2, "HISCORE.DAT", 1));
         assert_eq!(m.halt_reason(), None);
     }
 
