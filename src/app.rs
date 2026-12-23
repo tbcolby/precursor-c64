@@ -4,7 +4,7 @@
 use std::cell::Cell;
 
 use c64_core::disk::{Disk, DiskError, Entry};
-use c64_core::inside;
+use c64_core::inside::{self, Glance};
 use c64_core::joystick::{Feel, FIRE};
 use c64_core::calm::Calm;
 use c64_core::keyboard::{function_key, EXTRA_KEYS};
@@ -89,6 +89,7 @@ enum Pause {
     Sound,
     Picture,
     Size,
+    Below,
     Reset,
     Restart,
     Leave,
@@ -96,6 +97,9 @@ enum Pause {
 
 const NO_ROOM: &str = "Storage may be full: delete a program.";
 const SLOTS: usize = 4;
+/// Under the picture: the height of a line, and how long the bar of a voice is.
+const ROW: isize = 17;
+const BAR: isize = 190;
 /// How the greys are stored. The first was "lines" once, which most programs still get.
 const LOOKS: [Option<Style>; 4] = [None, Some(Style::Solid), Some(Style::Dots), Some(Style::Lines)];
 /// Pages of the credits.
@@ -104,6 +108,8 @@ const CREDITS: usize = 2;
 const OWN_GAMES: usize = 3;
 /// Names the import that is being written.
 const HALF: &str = "_import";
+/// The voices and sprites under the picture are looked at this often.
+const GLANCE_MS: u64 = 100;
 /// The graphics server ignores a redraw that comes less than 33 ms after one.
 const PICTURE_MS: u64 = 34;
 /// Without a picture for this long, one is painted even if the program is late.
@@ -287,6 +293,10 @@ pub struct App {
     speaker: Speaker,
     loud: Loud,
     playing: bool,
+    /// Show what the chips do under the picture; what is there now, and since when.
+    below: bool,
+    glance: Option<Glance>,
+    glanced: u64,
     tell: Option<Box<dyn Fn(bool)>>,
     /// Somebody wants the picture in colour. The page always does.
     colours: Cell<bool>,
@@ -342,6 +352,9 @@ impl App {
             speaker: Speaker::default(),
             loud: Loud::Normal,
             playing: false,
+            below: true,
+            glance: None,
+            glanced: 0,
             tell: None,
             colours: Cell::new(cfg!(target_arch = "wasm32")),
         };
@@ -349,6 +362,7 @@ impl App {
         if let Some([style, tall, loud @ ..]) = vault::load(&app.kept(), "_look").as_deref() {
             (app.style, app.tall) = (LOOKS.get(*style as usize).copied().flatten(), *tall != 0);
             app.loud = loud.first().map_or(Loud::Normal, |&l| Loud::from_index(l));
+            app.below = loud.get(1).is_none_or(|&b| b != 0);
         }
         app.clear_half_import();
         app.reload();
@@ -661,7 +675,7 @@ impl App {
 
     fn save_look(&self) {
         let style = LOOKS.iter().position(|&s| s == self.style).unwrap_or(0);
-        vault::save(&self.kept(), "_look", &[style as u8, self.tall as u8, self.loud as u8]);
+        vault::save(&self.kept(), "_look", &[style as u8, self.tall as u8, self.loud as u8, self.below as u8]);
     }
 
     /// Who made the running program, if it is a game by somebody else.
@@ -926,6 +940,7 @@ impl App {
     /// Settings that the machine has to know.
     fn apply(&mut self) {
         let style = self.style_now();
+        let crisp = matches!(self.running, Item::Builtin(i) if BUILTINS[i].by.is_none());
         let fire = self.by().map_or(FIRE, |b| b.fire);
         let Some(m) = self.machine.as_mut() else { return };
         m.port = self.stick.port();
@@ -933,10 +948,11 @@ impl App {
         m.joystick.fire = fire;
         m.joystick.autofire = self.setup.autofire && m.port.is_some();
         m.bus.vic.set_style(style);
+        m.bus.vic.set_crisp(crisp);
         if self.colours.get() {
             m.bus.vic.keep_colours();
-            m.bus.sid.watched = true;
         }
+        m.bus.sid.watched = self.colours.get() || self.below;
     }
 
     /// The clock starts again from now. A machine that is held stays held.
@@ -1147,6 +1163,10 @@ impl App {
             // A picture that would flash is left out.
             let calm = self.machine.as_ref().is_some_and(|m| self.calm.allow(m.framebuffer(), start));
             self.pending = calm && self.paint() || found || over;
+            if now >= self.glanced + GLANCE_MS && !over {
+                self.pending |= self.draw_glance();
+                self.glanced = now;
+            }
             let end = self.clock.elapsed_ms();
             self.painting = (end - start).min(PICTURE_MS);
             if !self.pending {
@@ -1176,7 +1196,7 @@ impl App {
         if self.machine.as_ref().is_some_and(|m| m.disk.is_some()) && self.by().is_none() {
             v.push(Pause::Files);
         }
-        v.extend([Pause::Sound, Pause::Warp, Pause::Picture, Pause::Size, Pause::Reset, Pause::Restart, Pause::Leave]);
+        v.extend([Pause::Sound, Pause::Warp, Pause::Picture, Pause::Size, Pause::Below, Pause::Reset, Pause::Restart, Pause::Leave]);
         v
     }
 
@@ -1202,6 +1222,7 @@ impl App {
                     Pause::Key => "Press another C64 key".into(),
                     Pause::Files => "Programs on this disk".into(),
                     Pause::Warp => format!("As fast as it can: {}", on(self.warp)),
+                    Pause::Below => format!("Voices and sprites: {}", if self.below { "shown" } else { "hidden" }),
                     Pause::Sound => format!("Sound: {}", self.loud.name()),
                     Pause::Picture => format!("Greys: {}", self.style_now().name()),
                     Pause::Size => format!("Picture: {}", if self.tall { "twice as tall" } else { "true shape" }),
@@ -1253,6 +1274,7 @@ impl App {
                     Style::Dots => "Greys are dots. The finest picture, but slow when much of it moves.",
                 }
                 .into(),
+                Some(Pause::Below) => "The three voices and the eight sprites, live, where there is room for them.".into(),
                 Some(Pause::Sound) => "The voices of the C64's sound chip. It never gets louder than this app allows.".into(),
                 Some(Pause::Warp) => "For waiting out a slow part.".into(),
                 Some(Pause::Files) => "Load another part, or turn to another program.".into(),
@@ -1293,7 +1315,7 @@ impl App {
                         if let Some(&p) = self.pause_items().get(i) {
                             let setting = matches!(
                                 p,
-                                Pause::Arrows | Pause::Feel | Pause::Autofire | Pause::Sound | Pause::Warp | Pause::Picture | Pause::Size
+                                Pause::Arrows | Pause::Feel | Pause::Autofire | Pause::Sound | Pause::Warp | Pause::Picture | Pause::Size | Pause::Below
                             );
                             if key == Key::Enter || setting {
                                 self.pause_pick(p);
@@ -1384,6 +1406,11 @@ impl App {
             Pause::Sound => {
                 self.loud = self.loud.next();
                 self.save_look();
+            }
+            Pause::Below => {
+                self.below = !self.below;
+                self.save_look();
+                self.apply();
             }
             Pause::Picture => {
                 let next = self.style_now().next();
@@ -1697,13 +1724,14 @@ impl App {
     }
 
     /// Name, what it is and the keys, in the space under the C64's screen.
-    fn draw_info(&self, clear: bool) {
+    fn draw_info(&mut self, clear: bool) {
+        self.glance = None;
         let mut y = self.picture_height();
         let size = self.screen.size();
         if clear {
             self.screen.fill(Point::new(0, y), Point::new(size.x - 1, size.y - 1), PixelColor::Light);
         }
-        let title = self.name(self.running).unwrap_or_default();
+        let title = self.name(self.running).unwrap_or_default().to_string();
         let (about, keys) = match self.running {
             Item::Builtin(i) => (BUILTINS[i].about, BUILTINS[i].keys),
             Item::Imported(_) => (self.status.as_str(), "F1 and F2 are the C64's F1 and F3. The menu has the other keys, saving, and settings."),
@@ -1726,10 +1754,60 @@ impl App {
             return;
         }
         y += 6;
-        y += self.screen.text(y, GlyphStyle::Bold, title) + 4;
+        y += self.screen.text(y, GlyphStyle::Bold, &title) + 4;
         let lh = self.screen.line_height(GlyphStyle::Small);
         y = self.screen.para(y, y + 5 * lh, GlyphStyle::Small, text) + 6;
-        self.screen.para(y, bottom, GlyphStyle::Small, keys);
+        y = self.screen.para(y, bottom, GlyphStyle::Small, keys);
+        // The chips go below, if there is room.
+        let top = self.glance_top();
+        if self.below && over.is_none() && y <= top {
+            self.screen.line(Point::new(6, top), Point::new(size.x - 7, top));
+            for v in 0..3 {
+                let y = top + 8 + v * ROW;
+                self.screen.text_in(Point::new(6, y), Point::new(20, y + ROW), GlyphStyle::Small, &(v + 1).to_string());
+                self.screen.frame(Point::new(20, y + 1), Point::new(23 + BAR, y + 10), 1);
+            }
+            let y = top + 10 + 3 * ROW;
+            self.screen.text_in(Point::new(6, y), Point::new(60, y + ROW), GlyphStyle::Small, "Sprites");
+            for n in 0..8 {
+                self.screen.frame(Point::new(64 + n * 20, y), Point::new(76 + n * 20, y + 12), 1);
+            }
+            self.glance = Some(Glance::default());
+            self.draw_glance();
+        }
+    }
+
+    fn glance_top(&self) -> isize { self.stick_line().0 - 4 * ROW - 18 }
+
+    /// Bring the voices and sprites under the picture up to date, painting only
+    /// what changed. False if nothing did.
+    fn draw_glance(&mut self) -> bool {
+        let (Some(m), Some(old)) = (&self.machine, &self.glance) else { return false };
+        let new = Glance::of(m);
+        if new == *old {
+            return false;
+        }
+        let (s, top) = (&self.screen, self.glance_top());
+        let across = |level: u8| level as isize * BAR / 255;
+        for (v, (new, old)) in new.voices.iter().zip(&old.voices).enumerate() {
+            let y = top + 8 + v as isize * ROW;
+            let (a, b) = (across(old.0), across(new.0));
+            if a != b {
+                let colour = if b > a { PixelColor::Dark } else { PixelColor::Light };
+                s.fill(Point::new(22 + a.min(b), y + 3), Point::new(21 + a.max(b), y + 8), colour);
+            }
+            if new.1 != old.1 {
+                s.fill(Point::new(30 + BAR, y - 2), Point::new(s.size().x - 1, y + ROW - 3), PixelColor::Light);
+                s.text_in(Point::new(30 + BAR, y - 2), Point::new(s.size().x - 1, y + ROW - 2), GlyphStyle::Small, &new.1);
+            }
+        }
+        let y = top + 10 + 3 * ROW;
+        for n in (0..8).filter(|n| (new.sprites ^ old.sprites) >> n & 1 != 0) {
+            let colour = if new.sprites >> n & 1 != 0 { PixelColor::Dark } else { PixelColor::Light };
+            s.fill(Point::new(66 + n * 20, y + 2), Point::new(74 + n * 20, y + 10), colour);
+        }
+        self.glance = Some(new);
+        true
     }
 
     fn draw_importing(&mut self) {

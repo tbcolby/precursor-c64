@@ -271,9 +271,14 @@ impl Vic {
     pub fn border_lit(&self) -> bool { self.tones.tone(self.border_color()) >= 4 }
 
     pub fn set_style(&mut self, style: Style) {
+        let crisp = self.tones.crisp;
         self.tones = Tones::new(style);
+        self.tones.crisp = crisp;
         self.mixed.key = None;
     }
+
+    /// For programs made for this screen: see [`Tones::crisp`].
+    pub fn set_crisp(&mut self, crisp: bool) { self.tones.crisp = crisp; }
 
     /// Where an address the chip sees is in the machine's memory: the character
     /// ROM shows up at $1000-$1FFF in banks 0 and 2, everything else is RAM.

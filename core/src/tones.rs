@@ -49,6 +49,8 @@ const DOT_ORDER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [
 #[derive(Clone)]
 pub struct Tones {
     pub style: Style,
+    /// Sprites are solid on a dark picture, whatever their colour.
+    pub crisp: bool,
     /// Pattern byte of each tone in each of 8 screen rows.
     pat: [[u8; 9]; 8],
 }
@@ -70,7 +72,7 @@ impl Tones {
                 };
             }
         }
-        Tones { style, pat }
+        Tones { style, crisp: false, pat }
     }
 
     /// The patterns of all tones in screen row `y`.
@@ -149,6 +151,8 @@ impl Tones {
         let (t, b) = (self.tone(c), self.paper(bg));
         if c & 15 == bg & 15 {
             b
+        } else if self.crisp && b == 0 && c & 15 != 0 {
+            8
         } else if t.abs_diff(b) >= 3 {
             t
         } else {

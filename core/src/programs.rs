@@ -70,8 +70,8 @@ pub struct Item {
 }
 
 /// Names that never change, in the order of [`BUILTINS`].
-const IDS: [&str; 13] =
-    ["snake", "maze", "plasma", "rain", "rooftops", "swarm", "raster", "dreadcastle", "gladsheim", "quattro", "2048", "teleporter", "trex"];
+const IDS: [&str; 14] =
+    ["snake", "maze", "plasma", "rain", "rooftops", "swarm", "raster", "dreadcastle", "gladsheim", "quattro", "2048", "teleporter", "trex", "tunebox"];
 
 /// Everything built in, in the order of the menu.
 pub fn shelf() -> Vec<Item> {
@@ -120,7 +120,7 @@ impl Best {
 }
 
 /// The order of the programs on the menu. Their numbers never change.
-pub const MENU: &[usize] = &[4, 5, 0, 6, 2, 1, 3];
+pub const MENU: &[usize] = &[4, 5, 0, 13, 6, 2, 1, 3];
 /// The same for the games by others.
 pub const GAMES: &[usize] = &[8, 7, 12, 9, 10, 11];
 
@@ -137,7 +137,7 @@ pub static BUILTINS: &[Builtin] = &[
     },
     Builtin {
         name: "Maze",
-        about: "Two curved tiles, picked at random, one after the other. They always join up.",
+        about: "Two curved tiles, picked at random, one after the other. They always join up. The same dice pick the notes.",
         keys: "Any key swaps curves for diagonals",
         prg: include_bytes!("../programs/maze.prg"),
         best: None,
@@ -147,7 +147,7 @@ pub static BUILTINS: &[Builtin] = &[
     },
     Builtin {
         name: "Plasma",
-        about: "Four sine waves added together, in nine greys.",
+        about: "Four sine waves added together, and slow chords to go with them.",
         keys: "Nothing to press, just watch",
         prg: include_bytes!("../programs/plasma.prg"),
         best: None,
@@ -157,7 +157,7 @@ pub static BUILTINS: &[Builtin] = &[
     },
     Builtin {
         name: "Rain",
-        about: "Letters falling down forty columns.",
+        about: "Letters falling down forty columns. Each one that lands sounds a note.",
         keys: "Nothing to press, just watch",
         prg: include_bytes!("../programs/rain.prg"),
         best: None,
@@ -314,6 +314,16 @@ pub static BUILTINS: &[Builtin] = &[
             fire: 12, // a short tap is a hop that clears nothing
             unpacks: 255,
         }),
+    },
+    Builtin {
+        name: "Tune box",
+        about: "Seven tunes for the C64's sound chip, and a piano that shows what its three voices play. Turn the sound up from the pause menu.",
+        keys: "1 to 7 pick a tune, Space the next one",
+        prg: include_bytes!("../programs/tunebox.prg"),
+        best: None,
+        port: None,
+        feel: Feel::Hold,
+        by: None,
     },
 ];
 
@@ -775,6 +785,70 @@ mod tests {
         let top = (0..30).map(|_| { m.frame(); m.peek(0xD001) }).min().unwrap();
         assert!(m.framebuffer() != &before[..], "the desert moves");
         assert!(top + 30 < y, "jumps: {y} {top}");
+    }
+
+    /// Run for some frames with somebody listening: how loud each second was.
+    fn listen(m: &mut Machine, seconds: u32, mut look: impl FnMut(&Machine)) -> Vec<f64> {
+        let mut synth = crate::sound::Synth::default();
+        m.bus.sid.watched = true;
+        m.bus.sid.log = Some(Vec::new());
+        synth.begin(&m.bus.sid.regs);
+        synth.play(true);
+        let mut out = Vec::new();
+        for _ in 0..seconds {
+            let mut sum = 0.0;
+            for _ in 0..50 {
+                m.frame();
+                look(m);
+                synth.frame(m.bus.sid.log.as_mut().unwrap());
+                let mut s = [0i16; 160];
+                synth.render(&mut s);
+                assert!(s.iter().all(|s| s.unsigned_abs() <= crate::sound::LIMIT as u16));
+                sum += s.iter().map(|&s| (s as f64).powi(2)).sum::<f64>();
+            }
+            out.push((sum / 8000.0).sqrt());
+        }
+        out
+    }
+
+    #[test]
+    fn the_tune_box_plays_seven_tunes_on_three_voices_in_tune() {
+        let mut m = start("Tune box");
+        for (n, title) in ["NIGHT TRAIN", "COPPER WIRE", "PAPER BOATS", "LOW SUN", "ROOFTOPS", "SLOW GLASS", "GRASS"].iter().enumerate() {
+            m.press_char((b'1' + n as u8) as char);
+            wait(&mut m, 30);
+            assert!(row(&m, 2).contains(title), "{title}: {}", row(&m, 2));
+            let (mut heard, mut off) = ([false; 3], 0);
+            let loud = listen(&mut m, 22, |m| {
+                for (v, heard) in heard.iter_mut().enumerate() {
+                    let look = m.bus.sid.look(v);
+                    if look.level > 40 && look.on {
+                        *heard = true;
+                        // Within a third of a semitone of a note, but for clicks and drums.
+                        let note = 12.0 * (look.hz as f64 / 440.0).log2();
+                        off += (look.shape != "noise" && look.hz > 60.0 && (note - note.round()).abs() > 0.33) as u32;
+                    }
+                }
+            });
+            eprintln!("{title}: {:?}, {off} off", loud.iter().map(|l| *l as u32).collect::<Vec<_>>());
+            assert_eq!(heard[1..], [true; 2], "{title}");
+            assert!(heard[0] || matches!(*title, "ROOFTOPS" | "GRASS"), "{title}: those leave room for effects");
+            assert!(off < 120, "{title}: {off} frames out of tune");
+            assert!(loud[1..].iter().all(|&l| l > 150.0), "{title} doesn't stop: {loud:?}");
+        }
+    }
+
+    #[test]
+    fn every_program_of_ours_can_be_heard() {
+        for b in MENU.iter().map(|&i| &BUILTINS[i]) {
+            let mut m = start(b.name);
+            m.port = b.port;
+            wait(&mut m, 100);
+            if b.port.is_some() { m.push_stick(crate::memory::joy::FIRE); } else { m.press_char(' '); }
+            let loud = listen(&mut m, 8, |_| {});
+            eprintln!("{}: {:?}", b.name, loud.iter().map(|l| *l as u32).collect::<Vec<_>>());
+            assert!(loud.iter().filter(|&&l| l > 100.0).count() >= 6, "{}: {loud:?}", b.name);
+        }
     }
 
     /// No program here makes `calm` hold anything back, played or watched.

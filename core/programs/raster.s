@@ -14,6 +14,7 @@ ztext  = $16        ; pointer
 zi     = $18
 zj     = $19
 zm     = $1a
+zshade = $1b        ; pointer
 bars   = $c000
 bx     = $c080      ; 24 places, low bytes
 by     = $c0a0
@@ -88,6 +89,8 @@ c3: lda #1
  sta zpos
  jsr again
  jsr move
+ lda #tnwire
+ jsr song
  lda #57
  sta $d012
  lda #$1b
@@ -105,7 +108,22 @@ frame: lda zframe
  jsr text
  jsr stripes
  jsr move
+ jsr rainbow
  jmp frame
+
+; The colours of the text roll along the other way.
+rainbow: lda zpos
+ lsr
+ and #31
+ tay
+ ldx #0
+rb1: lda glow,y
+ sta $db98,x
+ iny
+ inx
+ cpx #40
+ bne rb1
+ rts
 
 ; The text: two pixels a frame, a letter every four.
 text: lda zfine
@@ -147,22 +165,29 @@ s1: sta bars,x
  bpl s1
  inc zpos
  lda zpos
+ ldx #0
  jsr bar
  lda zpos
  asl
  clc
  adc #85
+ ldx #2
  jsr bar
- lda zpos
+ lda #0
+ sec
+ sbc zpos
  clc
- adc zpos
- adc zpos
  adc #170
+ ldx #4
 bar: tay
+ lda shadel,x
+ sta zshade
+ lda shadel+1,x
+ sta zshade+1
  lda sin,y           ; 0 to 48
  tax
  ldy #0
-s2: lda shades,y
+s2: lda (zshade),y
  beq s3
  sta bars,x
 s3: inx
@@ -235,8 +260,17 @@ irq: pha
  sta zpart
  inc zframe
  lda #57
- bne i9
-i5: lda #7             ; line 232: the text
+ sta $d012
+ lda #$ff
+ sta $d019
+ jsr sound
+ jmp i10
+i5: lda #0
+ ldx $d012
+i5a: cpx $d012
+ beq i5a
+ sta $d021
+ lda #7             ; line 232: the text
  sec
  sbc zfine
  sta $d016
@@ -269,7 +303,7 @@ i2: cpy $d012
  sta $d011
  lda #8
  sta $d016
- lda #0
+ lda #6              ; the balls hang in the blue
  sta $d021
  ldx #0
 again8: jsr eight
@@ -279,7 +313,7 @@ again8: jsr eight
 i9: sta $d012
  lda #$ff
  sta $d019
- pla
+i10: pla
  tay
  pla
  tax
@@ -291,11 +325,19 @@ eight: lda bm,x
  sta $d010
  ldy eighth,x
 {eight}
+{eightco}
  lda #255
  sta $d015
  rts
 
-shades: .byte 11,11,12,12,15,15,1,1,1,15,15,12,12,11,11
+shadel: .byte <cold,>cold,<warm,>warm,<fresh,>fresh
+cold: .byte 6,6,14,14,3,3,1,1,1,3,3,14,14,6,6
+warm: .byte 2,2,8,8,10,10,7,1,7,10,10,8,8,2,2
+fresh: .byte 11,11,11,5,5,13,13,1,13,13,5,5,11,11,11
+glow: .byte 1,1,1,7,7,7,10,10,10,8,8,10,10,7,7,7,1,1,1,13,13,3,3,3,14,14,14,3,3,3,13,13
+ .byte 1,1,1,7,7,7,10,10,10,8,8,10,10,7,7,7,1,1,1,13,13,3,3,3,14,14,14,3,3,3,13,13
+ .byte 1,1,1,7,7,7,10,10
+ballco: .byte 7,7,10,10,10,8,8,7,13,3,3,14,14,3,13,13,1,7,13,3,14,4,10,8
 lines: .byte 0,154,183,232
 eighth: .byte 0,8,16
 rowy: .byte 129,158,187
@@ -308,3 +350,5 @@ words: {words}
 sin: {sin}
  .org $3000
 {sprites}
+ .org $3a00
+{player}

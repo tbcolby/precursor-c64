@@ -208,10 +208,19 @@ TILES=(glyph('######## ######## ######## ........ ######## ........ ........ ...
  +glyph('........ ........ ...#.... ........ ........ ........ ........ ........')
  +glyph('........ ........ ........ ........ ........ ......#. ........ ........')
  +glyph('........ ..#..... .###.... ..#..... ........ ........ ........ ........'))
-SHIFT='\n'.join(f' lda ${0x400+40*r+1:04x},x\n sta ${0x400+40*r:04x},x' for r in range(10,25))
+SHIFT='\n'.join(f' lda ${at+40*r+1:04x},x\n sta ${at+40*r:04x},x' for r in range(10,25) for at in ((0x400,0xd800) if r>12 else (0x400,)))
+SKYLINE=skyline()
+def sky_colours(v):
+    random.seed(1982); out=[]; c=0
+    for y in range(10):
+        for x in range(40):
+            t=v[y*40+x]
+            out.append((7 if x<18 or x>27 else 1) if y==0 else random.choice([1,7,3,15]) if t in (76,77,78) else 1 if y<5 else [14,14,10,8,2][y-5])
+    return out
+SKYCO=sky_colours(SKYLINE)
 rooftops=source('rooftops',digit=str('NIGHT 1'.center(24).find('1')),shift=SHIFT,rowl=lo(rows(10,15)),rowh=hi(rows(10,15)),
  tname=mid('R O O F T O P S'),tkey=mid('SPACE JUMPS, TWICE TOO'),tover=mid('GAME OVER'),tbest=mid('A NEW BEST'),
- tnight=mid('NIGHT 1',24),skyline=by(skyline()),tiles=by(TILES+[0]*(256-len(TILES))),
+ tnight=mid('NIGHT 1',24),player=player(['roofs'],['jump','jump2','land','coin','crash','night','best']),skyco=by(SKYCO),skyline=by(SKYLINE),tiles=by(TILES+[0]*(256-len(TILES))),
  sprites=by(sum(RUN,[])+sum((grow(r) for r in RUN),[])+art(MOON)+art(BIRD[0])+art(BIRD[1])))
 
 # ---- Swarm ----
@@ -334,7 +343,7 @@ SW=(glyph('...#.... ..###... ..###... .#####.. #######. ###.###. ##...##. ......
  +glyph('........ ........ ...#.... ........ ........ ........ ........ ........')
  +glyph('........ ........ ........ ........ ........ ......#. ........ ........')
  +glyph('........ .#...... ........ ........ ........ ........ ........ ........'))
-swarm=source('swarm',rowl=lo(rows(0,25)),rowh=hi(rows(0,25)),tscore=scr('SCORE'),tbst=scr(' BEST'),
+swarm=source('swarm',player=player([],['march1','march2','march3','march4','shot','burst','dive','lost','wave','best']),rowl=lo(rows(0,25)),rowh=hi(rows(0,25)),tscore=scr('SCORE'),tbst=scr(' BEST'),
  tname=mid('S W A R M'),tkey=mid('ARROWS MOVE, SPACE FIRES'),tover=mid('GAME OVER'),tbest=mid('A NEW BEST'),
  tnext=mid('HERE COME MORE'),stars=by(STARS),tiles=by(SW+[0]*(256-len(SW))),sprites=by(sum((tall(a) for a in SWARM),[])))
 
@@ -349,7 +358,30 @@ def ball():
         v+=[r>>16,r>>8&255,r&255]
     return v+[0]
 EIGHT='\n'.join(f' lda bx+{n},y\n sta $d0{2*n:02x}\n lda by+{n},y\n sta $d0{2*n+1:02x}' for n in range(8))
-WORDS=('HELLO FROM A COMMODORE 64 WITH ONLY BLACK AND WHITE TO PAINT WITH...   UP THERE ARE THREE COLOUR BARS, A NEW '
+WORDS=('HELLO FROM A COMMODORE 64 THAT FITS IN A POCKET...   UP THERE ARE THREE COLOUR BARS, A NEW '
  'BACKGROUND ON EVERY LINE...   IN THE MIDDLE TWENTY-FOUR SPRITES, THOUGH THE CHIP HAS EIGHT...   AND THIS ROW '
- 'SCROLLS BY PIXELS WHILE THE REST STANDS STILL.   ALL OF IT RUNS AT FULL SPEED...            ')
-raster=source('raster',eight=EIGHT,words=scr(WORDS),sin=by([round(24-24*math.cos(i*math.tau/256)) for i in range(256)]),sprites=by(ball()))
+ 'SCROLLS BY PIXELS WHILE THE REST STANDS STILL...   THE TUNE IS COPPER WIRE, AND ITS THREE VOICES ARE ALL THE SOUND CHIP HAS...            ')
+EIGHTCO='\n'.join(f' lda ballco+{n},y\n sta $d0{0x27+n:02x}' for n in range(8))
+raster=source('raster',player=player(['wire']),eightco=EIGHTCO,eight=EIGHT,words=scr(WORDS),sin=by([round(24-24*math.cos(i*math.tau/256)) for i in range(256)]),sprites=by(ball()))
+
+# ---- Tune box ----
+TUNES=['train','wire','boats','sun','roofs','glass','grass']
+FIRST,LAST=4,20                                    # rows of the roll
+def shift(a,b): return '\n'.join(f' lda ${at+40*r+40:04x},x\n sta ${at+40*r:04x},x' for r in range(a,b) for at in (0x400,0xd800))
+SHARP=[1,3,6,8,10]
+TB=(glyph('..####.. .######. ######## ######## ######## ######## .######. ..####..')
+ +glyph('######## #......# #......# #......# #......# #......# #......# ########')
+ +glyph('...##... ..####.. .######. ######## ######## .######. ..####.. ...##...')
+ +glyph('...##... ...##... ...##... ...##... ...##... ...##... ...##... ...##...')
+ +glyph('#######. #######. #######. #######. #######. #######. #######. #######.')*1       # white key
+ +glyph('......#. ......#. ......#. ......#. ......#. ......#. ......#. #######.')         # black key
+ +glyph('#######. #######. #######. #######. #######. #######. #######. ........')         # lower end of a white key
+ +glyph('........ ........ ........ ...##... ........ ........ ........ ........')         # a dotted line for each c
+ +glyph('........ .#####.. .#####.. .#####.. .#####.. .#####.. .#####.. ........')         # white, pressed
+ +glyph('######## ######## ######## ######## ######## ######## ######## ########')         # black, pressed
+ +glyph('........ .#####.. .#####.. .#####.. .#####.. .#####.. .#####.. ........')
+ +glyph('........ .#####.. ..###... ..###... ..###... ..###... ...#.... ........'))
+TUNEBOX=dict(lastrow=str(LAST),count=str(len(TUNES)),lastkey=str(len(TUNES)-1),shift1=shift(FIRST,12),shift2=shift(12,LAST),
+ head=scr('T U N E   B O X'.center(40)),hint=scr('1 TO 7 PICK A TUNE, SPACE THE NEXT'.center(40)),line=by([71 if x%12==0 else 32 for x in range(40)]),
+ piano=by([69 if x%12 in SHARP else 68 for x in range(40)]),piano2=by([70]*40),names='\n'.join(scr(f'{i+1}. {SONGS[n][0]}'.center(24)) for i,n in enumerate(TUNES)),
+ tiles=by(TB+[0]*(256-len(TB))),player=player(TUNES))

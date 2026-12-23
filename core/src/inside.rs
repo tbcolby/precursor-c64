@@ -45,7 +45,7 @@ fn how(op: u8) -> How {
             0x10 => Branch,
             0x11 | 0x13 => PointerY,
             0x14..=0x17 => Low(",X"),
-            0x19 | 0x1B => Far(",Y"),
+            0x19 | 0x1B => Far(",Y"), // lint-allow(esc-key): an instruction, not a key
             0x1C..=0x1F => Far(",X"),
             _ => Alone,
         },
@@ -155,6 +155,41 @@ pub fn report(m: &Machine, program: &str, held: bool) -> String {
     )
 }
 
+/// The nearest note to a pitch, as musicians call it: 440 is "A4". Empty where
+/// there is no note to speak of.
+pub fn note(hz: f32) -> String {
+    const NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+    if !(16.0..5000.0).contains(&hz) {
+        return String::new();
+    }
+    let n = (12.0 * (hz / 440.0).log2()).round() as i32 + 57;
+    format!("{}{}", NAMES[n.rem_euclid(12) as usize], n.div_euclid(12))
+}
+
+/// What is shown under the picture while a program runs.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct Glance {
+    /// Of each voice: how loud, 0 to 255, and its note and shape while it can be heard.
+    pub voices: [(u8, String); 3],
+    /// The sprites that are on, one bit each.
+    pub sprites: u8,
+}
+
+impl Glance {
+    pub fn of(m: &Machine) -> Self {
+        let voice = |n| {
+            let v = m.bus.sid.look(n);
+            let text = match v.shape {
+                _ if v.level < 4 => String::new(),
+                "noise" => "noise".into(),
+                s => format!("{} {s}", note(v.hz)),
+            };
+            (v.level, text)
+        };
+        Glance { voices: core::array::from_fn(voice), sprites: m.bus.vic.registers[0x15] }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,6 +207,21 @@ mod tests {
         ] {
             assert_eq!(read(b), (text.into(), len));
         }
+    }
+
+    #[test]
+    fn notes_have_their_names() {
+        assert_eq!([440.0, 261.6, 65.4, 466.2, 27.5, 0.0, 9000.0].map(note), ["A4", "C4", "C2", "A#4", "A0", "", ""]);
+        let mut m = Machine::new();
+        m.bus.sid.watched = true;
+        // A pulse of 440 Hz on the second voice.
+        for (at, v) in [(7, 0x45), (8, 0x1D), (9, 0), (10, 8), (12, 0), (13, 0xF0), (24, 15), (11, 0x41)] {
+            crate::cpu::MemAccess::write(&mut m.bus, 0xD400 + at, v, 0);
+        }
+        m.run_cycles(100_000);
+        let g = Glance::of(&m);
+        assert_eq!((g.voices[1].1.as_str(), g.voices[0].1.as_str(), g.voices[0].0), ("A4 pulse", "", 0));
+        assert!(g.voices[1].0 > 200);
     }
 
     /// The lengths agree with what the processor does.

@@ -36,7 +36,7 @@ def asm(src,org=0x0810):
             if strict: raise
             v=0x1000
         return v&255 if hi=='<' else v>>8&255 if hi=='>' else v
-    out=b''
+    out=b""; far=[]
     for ps in (0,1):
         pc=org; out=bytearray()
         for ln in src.split('\n'):
@@ -50,7 +50,7 @@ def asm(src,org=0x0810):
                 k,v=ln.split('=',1); lab[k.strip()]=ev(v,ps); continue
             p=ln.split(None,1); mn=p[0]; a=p[1].strip() if len(p)>1 else ''
             if mn=='.org':
-                t=ev(a,ps); assert t>=pc,(ln,hex(pc)); out+=bytes(t-pc); pc=t; continue
+                t=ev(a,ps); assert t>=pc,(ln,hex(pc)); ps and print('   ',hex(pc),'free up to',hex(t)); out+=bytes(t-pc); pc=t; continue
             if mn=='.byte':
                 for q in a.split(','): out.append(ev(q,ps)&255); pc+=1
                 continue
@@ -58,7 +58,7 @@ def asm(src,org=0x0810):
                 v=ev(a,ps); out+=bytes([BR['b'+mn[1:]]^0x20,3,0x4C,v&255,v>>8&255]); pc+=5; continue
             if mn in BR:
                 d=ev(a,ps)-(pc+2)
-                if ps: assert -128<=d<128,(ln,d)
+                if ps and not -128<=d<128: far.append((ln,d))
                 out+=bytes([BR[mn],d&255]); pc+=2; continue
             if a=='' : mode,v,n=('imp' if (mn,'imp') in OP else 'ac'),0,0
             elif a[0]=='#': mode,v,n='im',ev(a[1:],ps),1
@@ -74,6 +74,7 @@ def asm(src,org=0x0810):
                 out.append(v&255)
             if n==2: out+=bytes([v&255,v>>8&255])
             pc+=1+n
+    assert not far,far
     return bytes(out)
 def source(name,**data):
     s=open(os.path.join(os.path.dirname(os.path.abspath(__file__)),name+'.s')).read()
@@ -104,13 +105,54 @@ def prg(src):
     return b'\x01\x08'+b+asm(src)
 def by(v): return '\n'.join('.byte '+','.join(str(int(x)) for x in v[i:i+16]) for i in range(0,len(v),16))
 SIN=[round(63.5+63.5*math.sin(i*math.tau/256)) for i in range(256)]
+# Colours that follow each other without a jump, blue to gold and back.
+TINT=[c for c,n in ((6,6),(4,8),(14,18),(3,22),(13,16),(7,16),(10,14),(8,8),(2,6),(4,6),(14,8)) for _ in range(n)]
 LV=[round(32-32*math.cos(i*math.tau*2/256)) for i in range(256)] # two bands across the range, 0..64
+exec(open(os.path.join(os.path.dirname(os.path.abspath(__file__)),'music.py')).read())
 VSYNC='''
-; one frame ~ wait for the bottom of the picture
-vsync: lda $d011
- bpl vsync
-vs2: lda $d011
- bmi vs2
+; An interrupt at line 250 of every frame plays the sound.
+zframe = $bf
+ticks: lda #$7f
+ sta $dc0d
+ lda $dc0d
+ lda #$35            ; no KERNAL: the interrupt vector is ours
+ sta $01
+ lda #<irq
+ sta $fffe
+ lda #>irq
+ sta $ffff
+ lda #<nmi
+ sta $fffa
+ lda #>nmi
+ sta $fffb
+ lda #250
+ sta $d012
+ lda #$1b
+ sta $d011
+ lda #1
+ sta $d01a
+ lda #$ff
+ sta $d019
+ cli
+ rts
+irq: pha
+ txa
+ pha
+ tya
+ pha
+ jsr sound
+ inc zframe
+ lda #$ff
+ sta $d019
+ pla
+ tay
+ pla
+ tax
+ pla
+nmi: rti
+vsync: lda zframe
+vs1: cmp zframe
+ beq vs1
  rts
 '''
 plasma=prg('''
@@ -150,6 +192,9 @@ c2: sta $d800,x
  sta zd
  lda #$34
  sta zpage
+ jsr ticks
+ lda #tnglass
+ jsr song
 frame:
  ldx #39
  ldy za
@@ -177,10 +222,17 @@ k2: tya
  sta st+1
  lda zpage
  sta st+2
+ lda #0
+ sta co2+1
+ lda #$d8
+ sta co2+2
  lda #25
  sta zrow
  lda zc
  sta zt
+ lsr                 ; the colours drift past the waves
+ lsr
+ sta co+1
 row: lda zt
  clc
  adc #7
@@ -207,6 +259,8 @@ inner: lda zcol,x
  clc
 ra2: adc #0
  tay
+co: lda tint,y
+co2: sta $d800,x
  lda lev,y
 st: sta $3400,x
  dex
@@ -215,8 +269,10 @@ st: sta $3400,x
  clc
  adc #40
  sta st+1
+ sta co2+1
  bcc nc
  inc st+2
+ inc co2+2
 nc: dec zrow
  bne row
  lda zpage   ; show the finished picture, draw the next on the other page
@@ -242,12 +298,12 @@ flip: sta $d018
  clc
  adc #3
  sta zd
-hold: lda $d012
- cmp #250
- bne hold
+ jsr vsync
  jmp frame
 sin: '''+by(SIN)+'''
-lev: '''+by(LV)+'''
+lev: '''+by(LV)+VSYNC+player(['glass'])+'''
+ .org $3800
+tint: '''+by((TINT*4)[:512])+'''
 chars: '''+by([255*([0,4,2,6,1,5,3,7][y]<round(l/8)) for l in range(65) for y in range(8)]+[0]*(768-520)))
 def scr(t): return by([ord(c)-64 if c.isalpha() else ord(c) for c in t])
 def glyph(rows): return [int(r.replace('.','0').replace('#','1'),2) for r in rows.split()]
@@ -283,6 +339,9 @@ zset=$16
  lda #0
  sta $d020
  sta $d021
+ lda #0
+ sta zbeat
+ sta zlift
  lda #2
  sta zset
  lda #$18
@@ -315,6 +374,21 @@ c2: lda #1
  sta zsd
  lda #$a7
  sta zse
+ ldx #0              ; every line has its colour, and keeps it
+c4: lda mazeco,x
+ sta $d800,x
+ lda mazeco+250,x
+ sta $d8fa,x
+ lda mazeco+500,x
+ sta $d9f4,x
+ lda mazeco+750,x
+ sta $daee,x
+ inx
+ cpx #250
+ bne c4
+ lda #15
+ sta $d418
+ jsr ticks
 fresh: lda #0
  sta zlo
  lda #4
@@ -381,12 +455,28 @@ rn: dex
  sta zsd
  ldx zrx
  rts
-wait: ldx #6      ; and any key swaps curves for diagonals
-w1: lda $d012
-w2: cmp $d012
- beq w2
- dex
+wait: tya         ; four tiles a frame, and a note every twenty
+ and #3
+ bne wd
+ jsr vsync
+ inc zbeat
+ lda zbeat
+ cmp #5
  bne w1
+ lda #0
+ sta zbeat
+ jsr rnd             ; the dice that pick the tiles pick the notes
+ and #7
+ clc
+ adc zlift
+ jsr effect
+ jsr rnd
+ cmp #40
+ bcs w1
+ lda zlift
+ eor #4
+ sta zlift
+w1:             ; and any key swaps curves for diagonals
  lda #0
  sta $dc00
  lda $dc01
@@ -403,7 +493,10 @@ wd: rts
 up: lda #0
  sta zx
  rts
-tiles: '''+by(truchet()+dia))
+zbeat = $17
+zlift = $18
+tiles: '''+by(truchet()+dia)+'''
+mazeco: '''+by([[14,14,3,3,13,13,7,7,10,10,4,4][((y*2+x)//5)%12] for y in range(25) for x in range(40)])+VSYNC+player([],PLUCKS))
 BODY=glyph('.######. ######## ##.##.## ######## ######## ##.##.## ######## .######.')
 HEAD=glyph('.######. ######## #..##..# #..##..# ######## ##....## ######## .######.')
 FOOD=glyph('....##.. ...##... .######. ######## ######.# ######.# .######. ..####..')
@@ -466,7 +559,10 @@ f2: lda tiles,x
  bpl f2
  lda #$18
  sta $d018
-start: ldx #0
+ jsr ticks
+start: lda #tnboats
+ jsr song
+ ldx #0
 s1: lda #1
  sta $d800,x
  sta $d900,x
@@ -483,6 +579,11 @@ s1: lda #1
 s2: lda #99
  sta $0428,x
  sta $07c0,x
+ lda #14
+ sta $d828,x
+ sta $dbc0,x
+ lda lineco,x
+ sta $d800,x
  lda line,x
  sta $0400,x
  dex
@@ -497,6 +598,11 @@ s3: ldy #0
  sta (zlo),y
  ldy #39
  sta (zlo),y
+ lda #14             ; the fence is blue
+ jsr dye
+ ldy #0
+ lda #14
+ jsr dye
  lda zlo
  clc
  adc #40
@@ -545,7 +651,9 @@ h1: lda #32
  sta $0613,x
  dex
  bpl h1
-go: jsr food
+go: lda #tngrass
+ jsr song
+ jsr food
 turn: lda zspd
  sta zt
 t1: jsr keys
@@ -554,6 +662,13 @@ t1: jsr keys
  bne t1
  ldy #0          ; old head becomes body
  jsr where
+ lda zhead           ; green, in bands
+ and #2
+ beq gr
+ lda #8
+gr: clc
+ adc #5
+ jsr dye
  lda #97
  sta (zlo),y
  lda znew
@@ -580,7 +695,9 @@ moved: jsr where
  beq okay
  pla
  jmp dead
-okay: lda #96
+okay: lda #7
+ jsr dye
+ lda #96
  sta (zlo),y
  inc zhead
  ldx zhead
@@ -591,6 +708,8 @@ okay: lda #96
  pla
  cmp #98
  bne nofood
+ lda #fxeat
+ jsr effect
  lda zgrow
  clc
  adc #3
@@ -632,7 +751,9 @@ shrink: ldx ztail
  sta (zlo),y
  inc ztail
  jmp turn
-dead: ldy #>gameover
+dead: lda #fxbump
+ jsr effect
+ ldy #>gameover
  lda #<gameover
  sta zmsg
  sty zmsg+1
@@ -649,6 +770,8 @@ d1: lda zs0
  sta best+1
  lda #<newbest
  sta zmsg
+ lda #fxbest
+ jsr effect
  lda #>newbest
  sta zmsg+1
 d2: lda zs1
@@ -668,6 +791,19 @@ d4: jsr vsync
  bne d4
  jsr anykey
  jmp start
+dye: pha              ; colour A for the cell at zlo, Y
+ lda zhi
+ pha
+ clc
+ adc #$d4
+ sta zhi
+ pla
+ sta zn
+ pla
+ sta (zlo),y
+ lda zn
+ sta zhi
+ rts
 say: sta sy+1     ; 18 letters at A/Y, and the line about keys below
  sty sy+2
  ldx #17
@@ -681,7 +817,8 @@ sy: lda hello,x
 anykey: inc zse   ; waiting makes the next game different
  bne ak
  inc zsd
-ak: lda #0
+ak: jsr vsync
+ lda #0
  sta $dc00
  lda $dc01
  cmp #$ff
@@ -742,6 +879,8 @@ food: jsr rnd
  lda (zlo),y
  cmp #32
  bne food
+ lda #10
+ jsr dye
  lda #98
  sta (zlo),y
  rts
@@ -812,7 +951,8 @@ kr: lda zdir
  lda #3
  sta znew
  rts
-'''+VSYNC+'''
+'''+VSYNC+player(['boats','grass'],['eat','bump','best'])+'''
+lineco: '''+by([7]*14+[13]*14+[7]*12)+'''
 rowl: '''+by([(0x400+40*i)&255 for i in range(25)])+'''
 rowh: '''+by([(0x400+40*i)>>8 for i in range(25)])+'''
 line: '''+scr(' SCORE            SNAKE       BEST       '.ljust(40)[:40])+'''
@@ -832,6 +972,7 @@ zc=$14
 zr=$15
 ypos=$40
 len=$70
+zcl=$17
  sei
  lda #0
  sta $d020
@@ -865,13 +1006,14 @@ c3: jsr rnd
  sta len,x
  dex
  bpl c3
+ jsr ticks
 loop: lda #39
  sta zc
 col: ldx zc
  inc ypos,x
  lda ypos,x
  cmp #25
- bcs tail
+ jcs tail0
  sta zr
  jsr rnd
  and #31
@@ -880,7 +1022,40 @@ col: ldx zc
  and #7
  ora #48
 ok: jsr put
+ lda #1              ; white, then lighter and darker green, then grey
+ sta zcl
+ ldx zc
+ lda ypos,x
+ jsr tint
+ lda #13
+ sta zcl
 tail: ldx zc
+ lda ypos,x
+ cmp #25             ; one that lands sounds
+ bne t1
+ ldy zc
+ lda #15
+ sta $d418
+ lda drops,y
+ jsr effect
+t1: sec
+ sbc #1
+ jsr tint
+ lda #5
+ sta zcl
+ ldx zc
+ lda ypos,x
+ sec
+ sbc #4
+ jsr tint
+ lda #11
+ sta zcl
+ ldx zc
+ lda ypos,x
+ sec
+ sbc #8
+ jsr tint
+ ldx zc
  lda ypos,x
  sec
  sbc len,x
@@ -899,12 +1074,28 @@ again: lda #$ff
  adc #4
  sta len,x
 nx: dec zc
- bpl col
+ jpl col
  ldx #3
 v: jsr vsync
  dex
  bne v
  jmp loop
+tail0: lda #13
+ sta zcl
+ jmp tail
+tint: cmp #25
+ bcs tr
+ tay
+ lda rowl,y
+ sta zlo
+ lda rowh,y
+ clc
+ adc #$d4
+ sta zhi
+ ldy zc
+ lda zcl
+ sta (zlo),y
+tr: rts
 put: pha
  ldy zr
  lda rowl,y
@@ -927,10 +1118,12 @@ rn: dex
  sta zsd
  ldx zrx
  rts
-'''+VSYNC+'''
+'''+VSYNC+player([],PLUCKS)+'''
+drops: '''+by([(i*5+i//3)%12 for i in range(40)])+'''
 rowl: '''+by([(0x400+40*i)&255 for i in range(25)])+'''
 rowh: '''+by([(0x400+40*i)>>8 for i in range(25)]))
 exec(open(os.path.join(os.path.dirname(os.path.abspath(__file__)),'pictures.py')).read())
 B=os.path.dirname(os.path.abspath(__file__))
-for n,b in dict(rooftops=rooftops,swarm=swarm,raster=raster,snake=snake,maze=maze,plasma=plasma,rain=rain).items():
+tunebox=source('tunebox',**TUNEBOX)
+for n,b in dict(tunebox=tunebox,rooftops=rooftops,swarm=swarm,raster=raster,snake=snake,maze=maze,plasma=plasma,rain=rain).items():
     open(f'{B}/{n}.prg','wb').write(b); print(n,len(b),'bytes, ends at',hex(0x801+len(b)-2))

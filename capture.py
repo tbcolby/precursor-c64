@@ -25,7 +25,7 @@ def run(ctl, outdir) -> int:
     ctl.timed_key("F4", after=2.0)     # pause menu
     shot("03_pause.png")
     ctl.timed_key("Up", after=0.5)     # stays on the first line
-    for _ in range(12):
+    for _ in range(14):
         ctl.timed_key("Down", after=0.5)
     ctl.inject_line("")                # back to the programs
     ctl.sleep(3.0)

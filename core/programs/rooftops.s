@@ -47,6 +47,9 @@ zbirdx = $36        ; 0: none
 zbirdy = $37
 zstep  = $38
 zcol   = $39
+zcp    = $3a        ; pointer
+zhouse = $3d
+zgtint = $3c        ; the colour of this house
 best   = $02a8      ; five digits, kept by the app
 score  = $02b0
 heights = $c000     ; ring of 64: roof of each column, 255 for a gap
@@ -95,11 +98,19 @@ c1: lda $d000,x
  lda #$18
  sta $d018
  ldx #0
-c2: lda #1
+c2: lda skyco,x
  sta $d800,x
- sta $d900,x
- sta $da00,x
- sta $db00,x
+ lda skyco+144,x
+ sta $d890,x
+ lda #1
+ sta $d990,x
+ sta $da90,x
+ sta $dae8,x
+ cpx #120            ; parcels hang in the first three rows of the town
+ bcs c2b
+ lda #13
+ sta $d990,x
+c2b:
  inx
  bne c2
  ldx #46             ; sprites: runner, his outline, moon, bird
@@ -120,6 +131,8 @@ c3: lda regs,x
  jsr sky
  jsr newgame
  jsr title
+ lda #tnroofs
+ jsr song
  lda #1
  sta $d01a
  lda #$ff
@@ -193,6 +206,8 @@ over: jsr better
  ldy #>tover
  ldx zt
  beq o1
+ lda #fxbest
+ jsr effect
  lda #<tbest
  ldy #>tbest
 o1: jsr say
@@ -249,6 +264,8 @@ town: lda #0            ; an easy start: one wide roof
  sta zgkind
  lda #6
  sta zgroof
+ lda #14
+ sta zgtint
  lda #46
  sta zgleft
  sta zgwide
@@ -299,7 +316,7 @@ s2:
 {shift}
  inx
  cpx #39
- bne s2
+ jne s2
  inc zbase
  lda #39
  sta zcol
@@ -328,7 +345,9 @@ s4: dec zdist
  jsr add
 s5: rts
 
-night: ldx #17
+night: lda #fxnight
+ jsr effect
+ ldx #17
  lda zlev
  clc
  adc #$31
@@ -402,6 +421,12 @@ r3: lda zt2
  jmp crash
 land: lda zt2
  sta zy
+ lda zair
+ cmp #4
+ bcc land2
+ lda #fxland
+ jsr effect
+land2:
  lda #0
  sta zyf
  sta zvl
@@ -423,12 +448,16 @@ r4: lda zwant         ; jump: from a roof, just after it, or once more in the ai
  bcs r7
  lda #2
  sta zjmp
+ lda #fxjump2
+ jsr effect
  lda #$3c            ; the second jump is smaller
  sta zvl
  lda #$fc
  sta zvh
  bne r6
-r5: lda #1
+r5: lda #fxjump
+ jsr effect
+ lda #1
  sta zjmp
  lda #$70
  sta zvl
@@ -473,6 +502,8 @@ r10: cmp #17
  ldy zcol
  lda #32
  sta (zscr),y
+ lda #fxcoin
+ jsr effect
  ldx #3              ; ten points
  lda #1
  jsr add
@@ -482,7 +513,9 @@ chimney: lda heights,x
  sbc #13
  cmp zy
  bcs r9
-crash: lda #2
+crash: lda #fxcrash
+ jsr effect
+ lda #2
  sta zst
  lda #0
  sta zvl
@@ -685,6 +718,7 @@ k5: lda #65             ; walls at both ends, windows between
 k6: lda #32
 k9: ldy zcol
  sta (zscr),y
+ jsr dye
  inx
  cpx #15
  bne k4
@@ -714,7 +748,32 @@ k10: pha
  ldy zcol
  pla
  sta (zscr),y
+ jsr dye
 k12: rts
+
+; The colour for letter A at zscr, Y.
+dye: pha
+ lda zscr
+ sta zcp
+ lda zscr+1
+ clc
+ adc #$d4
+ sta zcp+1
+ pla
+ sec
+ sbc #64
+ bcc d2              ; nothing there
+ cmp #3              ; roof and walls: this house's own
+ bcc d1
+ tay
+ lda tints,y
+ bne d3
+d1: lda zgtint
+d3: ldy zcol
+ sta (zcp),y
+d2: rts
+tints: .byte 0,0,0,7,10,10,13
+houses: .byte 14,3,15,4,13,14,10,12
 
 ; What comes next: a gap after a building, a building after a gap.
 plan: lda #0
@@ -734,6 +793,12 @@ plan: lda #0
  rts
 p1: lda #1
  sta zgkind
+ inc zhouse
+ lda zhouse
+ and #7
+ tay
+ lda houses,y
+ sta zgtint
  jsr rnd
  and #7
  clc
@@ -920,27 +985,56 @@ x2: dex
 ; ---- interrupts: line 129 lets the town scroll, line 250 stops it ----
 
 irq: pha
+ txa
+ pha
+ tya
+ pha
+ ldx #3              ; which part this is, by its line
  lda $d012
- cmp #200
- bcs u2
- lda #7
+cmp #240
+ bcc u1
+ ldx #0
+ beq u1b
+u1: cmp lines-1,x
+ bcs u1b
+ dex
+ bne u1
+u1b:
+ lda $d012
+u2: cmp $d012          ; a new sky on a new line
+ beq u2
+ lda skies,x
+ sta $d021
+ lda lines,x
+ sta $d012
+ cpx #3
+ bcc u3
+ lda #7              ; the town moves
  sec
  sbc zf
  sta $d016
- lda #250
- sta $d012
- bne u3
-u2: lda #8
+ lda #$ff
+ sta $d019
+ jsr sound
+ jmp u4
+u3: cpx #0
+ bne u4
+ lda #8              ; under the picture
  sta $d016
- lda #129
- sta $d012
  lda #$1b
  sta $d011
  inc zframe
-u3: lda #$ff
+u4: lda #$ff
  sta $d019
  pla
+ tay
+ pla
+ tax
+ pla
 nmi: rti
+; what is there from this line on, and the line where the next one starts
+skies: .byte 0,6,4,0
+lines: .byte 66,98,129,250
 
 rowl: {rowl}
 rowh: {rowh}
@@ -949,13 +1043,15 @@ speedh: .byte 2,2,2,2,3,3,3,3
 ; sprite places, X high bits, control, border and colours
 regs: .byte 100,157,100,157,24,62,0,0,0,0,0,0,0,0,0,0
  .byte 4,$0b,250,0,0,4,8,4,$18,0,0,0,0,4,0,0
- .byte 0,0,0,0,0,0,0,1,0,1,1,0,0,0,0
+ .byte 0,0,0,0,0,0,0,1,0,7,3,0,0,0,0
 tname: {tname}
 tkey: {tkey}
 tover: {tover}
 tbest: {tbest}
 tnight: {tnight}
 skyline: {skyline}
+skyco: {skyco}
 tiles: {tiles}
  .org $2800
 {sprites}
+{player}

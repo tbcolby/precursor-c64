@@ -103,8 +103,12 @@ c1: lda $d000,x
 c3: sta $d027,x
  dex
  bpl c3
+ lda #10
+ sta $d02e
+ lda #15
+ sta $d418
  ldx #0
-c2: lda #1
+c2: lda #7
  sta $d800,x
  sta $d900,x
  sta $da00,x
@@ -218,6 +222,8 @@ over: jsr better
  ldy #>tover
  lda zt
  beq o1
+ lda #fxbest
+ jsr effect
  ldx #<tbest
  ldy #>tbest
 o1: jsr say
@@ -261,15 +267,29 @@ g1: sta score,x
  sta zlives
  lda #86
  sta zship
-wave: ldx #0            ; stars, and an empty screen
-g2: lda stars,x
+wave: lda #fxwave
+ jsr effect
+ ldx #0            ; stars, and an empty screen
+g2: ldy stars,x
+ tya
  sta $0400,x
- lda stars+100,x
+ lda starco-32,y
+ sta $d800,x
+ ldy stars+100,x
+ tya
  sta $0500,x
- lda stars+37,x
+ lda starco-32,y
+ sta $d900,x
+ ldy stars+37,x
+ tya
  sta $0600,x
- lda stars+80,x
+ lda starco-32,y
+ sta $da00,x
+ ldy stars+80,x
+ tya
  sta $06e8,x
+ lda starco-32,y
+ sta $dae8,x
  inx
  bne g2
  ldx #29
@@ -345,6 +365,8 @@ shoot: lda zt
  clc
  adc #5
  sta bx
+ lda #fxshot
+ jsr effect
  lda #170
  sta by
 s3: rts
@@ -376,6 +398,11 @@ m2: dex
  adc #1
  sta zstep
  inc zanim
+ lda zanim
+ and #3
+ clc
+ adc #fxmarch1
+ jsr effect
  jsr extent
  lda zdir
  bmi m5
@@ -525,6 +552,8 @@ d1: lda zlev
  sta zdy
  lda #1
  sta zdive
+ lda #fxdive
+ jsr effect
  lda #2
  ldy zlev
  cpy #5
@@ -711,6 +740,8 @@ k0: lda zdive         ; our shot and the diver
  sbc zdy
  cmp #20
  bcs k1
+ lda #fxburst
+ jsr effect
  lda #2
  sta zdive
  jsr spent
@@ -764,6 +795,8 @@ k6: tya
  sta alive,x
  dec zleft
  jsr spent
+ lda #fxburst
+ jsr effect
  pla                 ; ten points, and ten more for the upper kinds
  ldx #3
  jsr add
@@ -798,7 +831,9 @@ k8: dex
  bcs k9
  lda #2
  sta zdive
-k10: lda #2
+k10: lda #fxlost
+ jsr effect
+ lda #2
  sta zmode
  lda #60
  sta ztimer
@@ -937,6 +972,13 @@ irq: pha
  and #$c0
  ora zmask,x
  sta $d015
+ lda rowco,x         ; and each row has its colour
+ sta $d027
+ sta $d028
+ sta $d029
+ sta $d02a
+ sta $d02b
+ sta $d02c
  ldy six,x
  lda nptr,y
  sta $07f8
@@ -1020,6 +1062,9 @@ i10: sta $d015
  sbc #3
  sta $d012
  inc zframe
+ lda #$ff
+ sta $d019
+ jsr sound
 i4: lda #$ff
  sta $d019
  pla
@@ -1035,6 +1080,8 @@ rowy: .byte 0,23,46,69,92
 bits: .byte 1,2,4,8,16,32
 twice: .byte 0,2,4,6,8,10
 six: .byte 0,6,12,18,24
+rowco: .byte 10,7,13,3,14
+starco: .byte 7,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,7,7,7,7,7,7,7,7,7,7,0,0,0,0,0,0,1,14,15,12
 haste: .byte 9,7,6,5,4,3,2,1,1,0
 dots: .byte $c0,$30,$0c,$03
 shapes: .byte $80,$90,$a0,$b0,$c0
@@ -1054,3 +1101,4 @@ stars: {stars}
 tiles: {tiles}
  .org $2800
 {sprites}
+{player}

@@ -1,10 +1,10 @@
 # Precursor C64
 
-A Commodore 64 emulator for [Precursor](https://precursor.dev), built on `precursor-appkit`. It runs PAL machines at full speed on Precursor's one-bit display: sprites, raster interrupts, smooth scrolling, all the picture modes, joysticks, disk images and saved states. There is no sound. It works line by line, not cycle by cycle, so programs that count single cycles will not look right.
+A Commodore 64 emulator for [Precursor](https://precursor.dev), built on `precursor-appkit`. It runs PAL machines at full speed on Precursor's one-bit display: sprites, raster interrupts, smooth scrolling, all the picture modes, joysticks, sound, disk images and saved states. It works line by line, not cycle by cycle, so programs that count single cycles will not look right.
 
-Seven original programs and six games by other people are built in and run straight away. No Commodore ROMs are included: there is no BASIC until you supply your own ROM images (see Importing).
+Eight original programs and six games by other people are built in and run straight away. No Commodore ROMs are included: there is no BASIC until you supply your own ROM images (see Importing).
 
-Not tested on a real device. The speeds below were measured on an emulated Precursor.
+Not tested on a real device, and nobody has heard its sound on one. The speeds below were measured on an emulated Precursor with version 0.1.0, before there was sound.
 
 ## Programs
 
@@ -13,6 +13,7 @@ Not tested on a real device. The speeds below were measured on an emulated Precu
 | Rooftops | Run across the town at night, jump the gaps, mind the chimneys and birds. Every night is faster. The best score is kept |
 | Swarm | Thirty of them come down, and from the second wave on some dive at you. The best score is kept |
 | Snake | Arrows or w a s d. An apple is 10 points, every ten apples it gets faster, and a hundred apples win. The best score is kept |
+| Tune box | Seven tunes for the sound chip, and a piano that shows what its three voices play. 1 to 7 pick one, Space the next |
 | Raster show | Colour bars, 24 sprites from a chip that has eight, and a line of text that scrolls by pixels |
 | Plasma | Four sine waves added together, in 65 patterns of dots |
 | Maze | Two curved tiles picked at random that always join up. Any key swaps curves for diagonals |
@@ -80,11 +81,17 @@ Autofire is there too. The key in the middle of the arrows belongs to Xous and n
 - **Processor:** all legal 6502 instructions and the undocumented ones with a known, stable result, decimal mode, page-crossing times, IRQ and NMI. An opcode that locks up a real C64 stops the program, and the screen says so.
 - **Picture chip (VIC-II), line by line:** text, multicolour text, extended colour, both bitmap modes, smooth scrolling both ways, 38 columns and 24 rows, the four memory banks, raster interrupts, badlines and sprites that take time from the processor. Eight sprites with multicolour, both expansions, priorities, use on several lines, and both kinds of collisions with their interrupts.
 - **Timers and ports (both CIAs):** timers once, repeating and chained, time of day clock with alarm, keyboard, both joysticks, NMI from the second chip and RESTORE.
-- **Sound chip (SID):** nothing is played. Its registers can be written, and oscillator 3 and envelope 3 can be read, which games use for random numbers and timing.
+- **Sound chip (SID):** three voices with triangle, saw, pulse and noise, mixed waves (worked out, not measured from a chip), ring modulation, sync, envelopes with the chip's own curve, and the filter: low, band and high pass with resonance. 8000 samples a second, one channel, from a model that runs four times as fast. Oscillator 3 and envelope 3 can be read. Paddles and the external input can't.
 - **Files:** `.prg`, `.p00`, `.t64` and `.d64` (35 or 40 tracks), with a list to pick from. LOAD and SAVE of a program through the KERNAL work with device 8, including `"*"`, patterns and `"$"`. What a program saves is kept beside the disk image, never in it.
 - **Four saved places** for each program, and one more that is written whenever you leave, also when another app comes to the front. A saved place is replaced only when the new one is safely stored.
 - **As fast as it can:** for waiting out slow parts.
 - **Two resets:** one that keeps the memory, and one that starts the program again.
+
+## Sound
+
+Out of the loudspeaker, or the headphones if they are plugged in, as loud as Xous is set. "Sound" in the pause menu is off, quiet, normal or loud. Whatever a program does, it stays below a fixed level, and it fades in and out over 32 ms, so nothing starts with a bang. It is silent while the pause menu is open, while another app is in front, and in "As fast as it can".
+
+Under the picture are the three voices (how loud, which note, what shape) and the eight sprites. The pause menu hides them.
 
 ## The picture
 
@@ -124,7 +131,7 @@ The storage can't be asked how full it is, and when it runs out of prepared spac
 
 ## Limitations
 
-- No sound.
+- The filter is even and clean. On real chips it bends the sound, and no two are the same. Samples played through the volume register come out, but dull.
 - Changes in the middle of a line take effect for the whole line. Open side borders, FLI pictures, and demos that count cycles will look wrong or fail.
 - Disks work through the KERNAL only: LOAD, SAVE, and without ROMs also OPEN, reading, writing and closing files, and deleting them through channel 15. There is no disk drive processor and no serial bus, so fast loaders and copy protection do not work. With your own ROMs, OPEN does not reach the disk.
 - No tape signal (`.tap`), no cartridges, no memory expansion, no NTSC machine (a few American games need one and stop on this one), no paddles or mouse.
@@ -154,6 +161,8 @@ core/src/machine.rs, kernal.rs, disk.rs, prg.rs      frames, KERNAL stand-in, di
 core/src/keyboard.rs, joystick.rs                    keys without releases
 core/src/tones.rs, paint.rs                          16 colours to one bit, and few rectangles
 core/src/state.rs, lz.rs, vault.rs                   saved places, packed and stored safely
+core/src/sound.rs, src/sound.rs                      from the sound chip to samples, and to the loudspeaker
+core/src/inside.rs, pace.rs                          what the chips are doing, how much time is due
 core/src/rom_stub.rs                                 original stand-in font and start screen
 core/src/programs.rs, core/programs/                 the built-in programs, their source and assembler
 core/src/files.rs, calm.rs                          files opened by programs, no flashing
