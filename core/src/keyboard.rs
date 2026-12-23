@@ -1,5 +1,6 @@
 //! Precursor key -> C64 keyboard matrix, and a queue that gives each press a
 //! full hold and release so repeated letters ("LL", "00") are not merged.
+//! A press takes two frames (100 ms), as fast as the Precursor repeats a held key.
 //!
 //! Matrix (column = CIA1 port A bit, row = port B bit), from the C64 wiki:
 //!
@@ -132,11 +133,10 @@ pub fn map_function_key(n: u8) -> Option<Stroke> {
     }
 }
 
-/// Frames a key stays down, and frames of released keyboard between keys.
+/// Frames a key stays down. It is then up for at least one frame.
 /// At 50,000 cycles per frame (about 2.5 PAL jiffies) one frame is enough for
 /// the KERNAL's 50 Hz scan to see each state.
 pub const HOLD_FRAMES: u8 = 1;
-pub const GAP_FRAMES: u8 = 1;
 const MAX_QUEUED: usize = 32;
 
 #[derive(Default)]
@@ -144,7 +144,6 @@ pub struct KeyQueue {
     queue: VecDeque<Stroke>,
     /// Currently pressed stroke and frames left to hold it.
     down: Option<(Stroke, u8)>,
-    gap: u8,
 }
 
 /// What the matrix should do after a frame tick.
@@ -157,7 +156,13 @@ pub enum Edge {
 
 impl KeyQueue {
     pub fn push(&mut self, s: Stroke) {
-        if self.queue.len() < MAX_QUEUED {
+        // A key held on a slow frame rate repeats faster than it can be played
+        // back. Two waiting are enough; more would go on after it is let go.
+        let n = self.queue.len();
+        if n >= 2 && self.queue[n - 1] == s && self.queue[n - 2] == s {
+            return;
+        }
+        if n < MAX_QUEUED {
             self.queue.push_back(s);
         }
     }
@@ -165,7 +170,6 @@ impl KeyQueue {
     pub fn clear(&mut self) {
         self.queue.clear();
         self.down = None;
-        self.gap = 0;
     }
 
     pub fn is_idle(&self) -> bool { self.queue.is_empty() && self.down.is_none() }
@@ -175,14 +179,9 @@ impl KeyQueue {
         if let Some((s, left)) = self.down {
             if left <= 1 {
                 self.down = None;
-                self.gap = GAP_FRAMES;
                 return Edge::Release(s);
             }
             self.down = Some((s, left - 1));
-            return Edge::None;
-        }
-        if self.gap > 0 {
-            self.gap -= 1;
             return Edge::None;
         }
         if let Some(s) = self.queue.pop_front() {
@@ -270,37 +269,46 @@ mod tests {
         assert!(q.is_idle());
     }
 
+    // Regression: a press took three frames (150 ms) but a held key repeats
+    // every 100 ms, so Snake kept turning for seconds after the key was let go.
     #[test]
-    fn at_least_one_idle_frame_between_keys() {
+    fn a_held_key_keeps_up_and_stops_when_let_go() {
         let a = map_key('a').unwrap();
         let mut q = KeyQueue::default();
-        q.push(a);
-        q.push(a);
-        let mut frames_between = None;
-        let mut since_release: Option<u32> = None;
-        for _ in 0..10 {
-            match q.tick() {
-                Edge::Release(_) => since_release = Some(0),
-                Edge::Press(_) => {
-                    if let Some(n) = since_release {
-                        frames_between = Some(n);
-                    }
-                }
-                Edge::None => {
-                    if let Some(n) = since_release.as_mut() {
-                        *n += 1;
-                    }
-                }
-            }
+        for _ in 0..50 {
+            q.push(a); // one repeat every two frames
+            q.tick();
+            q.tick();
         }
-        assert!(frames_between.unwrap() >= 1);
+        let left = (0..100).filter(|_| matches!(q.tick(), Edge::Press(_))).count();
+        assert!(left <= 1, "{left} presses after letting go");
+        // Even at a third of the speed.
+        for _ in 0..50 {
+            q.push(a);
+            q.push(a);
+            q.push(a);
+            q.tick();
+        }
+        let left = (0..100).filter(|_| matches!(q.tick(), Edge::Press(_))).count();
+        assert!(left <= 2, "{left} presses after letting go");
+    }
+
+    #[test]
+    fn different_keys_all_get_through() {
+        let mut q = KeyQueue::default();
+        for c in "load".chars() {
+            q.push(map_key(c).unwrap());
+        }
+        let presses = (0..20).filter(|_| matches!(q.tick(), Edge::Press(_))).count();
+        assert_eq!(presses, 4);
     }
 
     #[test]
     fn queue_is_bounded() {
         let mut q = KeyQueue::default();
-        for _ in 0..100 {
+        for _ in 0..50 {
             q.push(map_key('a').unwrap());
+            q.push(map_key('b').unwrap());
         }
         let mut presses = 0;
         for _ in 0..400 {

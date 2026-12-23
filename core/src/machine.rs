@@ -13,6 +13,8 @@ pub const CYCLES_PER_FRAME: u32 = 50_000;
 /// The KERNAL's keyboard-wait loop (`LDA $C6 / STA $CC / STA $0292 / BEQ`) in
 /// the stock 901227-03 ROM: the machine is at the READY prompt when the PC is here.
 const KERNAL_IDLE: core::ops::RangeInclusive<u16> = 0xE5CD..=0xE5D4;
+/// BASIC's "print READY and wait for a line".
+const BASIC_WARM_START: u16 = 0xA474;
 /// Boot budget with real ROMs: the stock KERNAL reaches READY in about 2 million cycles.
 pub const BOOT_BUDGET_CYCLES: u64 = 3_000_000;
 
@@ -86,7 +88,10 @@ impl Machine {
                 bus.load_kernal_rom(k);
                 mode = RomMode::Real;
             }
-            _ => bus.load_kernal_rom(&stub),
+            _ => {
+                bus.load_kernal_rom(&stub);
+                bus.load_basic_rom(&[rom_stub::UNUSED; crate::memory::BASIC_LEN]);
+            }
         }
         match roms.chargen {
             Some(c) if c.len() == crate::memory::CHARGEN_LEN => bus.load_chargen_rom(c),
@@ -216,6 +221,15 @@ impl Machine {
         }
 
         let how = if let Some(target) = sys.or_else(|| (prg.load != 0x0801).then_some(prg.load)) {
+            // A program that ends with RTS goes back to the prompt.
+            let back = match self.mode {
+                RomMode::Real => BASIC_WARM_START,
+                RomMode::Stub => self.stub_idle,
+            } - 1;
+            for b in [(back >> 8) as u8, back as u8] {
+                self.bus.ram[0x0100 + self.cpu.sp as usize] = b;
+                self.cpu.sp = self.cpu.sp.wrapping_sub(1);
+            }
             self.cpu.pc = target;
             self.cpu.p &= !0x04; // the KERNAL leaves interrupts enabled
             Start::Jump(target)
@@ -241,10 +255,20 @@ impl Machine {
 
     /// Why the CPU stopped, if it did.
     pub fn halt_reason(&self) -> Option<String> {
-        self.cpu
-            .halted
-            .then(|| format!("CPU jammed: opcode ${:02X} at ${:04X}", self.cpu.last_opcode, self.cpu.halt_pc))
+        if !self.cpu.halted {
+            return None;
+        }
+        let at = self.cpu.halt_pc;
+        let rom = matches!(at, 0xA000..=0xBFFF | 0xE000..=0xFFFF);
+        Some(if self.mode == RomMode::Stub && rom && self.cpu.last_opcode == rom_stub::UNUSED {
+            format!("Stopped: this program uses the C64's own ROM (${at:04X}). Import your ROM files to run it.")
+        } else {
+            format!("Stopped: the program ran into ${:02X} at ${at:04X}, which jams the processor.", self.cpu.last_opcode)
+        })
     }
+
+    /// Has the program returned to the built-in prompt, with nothing left to do?
+    pub fn finished(&self) -> bool { self.mode == RomMode::Stub && self.cpu.pc == self.stub_idle }
 
     /// Read a byte as the CPU would.
     pub fn peek(&self, addr: u16) -> u8 { self.bus.read(addr) }
@@ -433,9 +457,36 @@ mod tests {
         m.cpu.pc = 0xC000;
         m.run_cycles(100);
         assert!(m.cpu.halted);
-        assert_eq!(m.halt_reason().unwrap(), "CPU jammed: opcode $02 at $C000");
+        assert_eq!(m.halt_reason().unwrap(), "Stopped: the program ran into $02 at $C000, which jams the processor.");
         // Further frames don't run or panic.
         m.frame();
+    }
+
+    // Regression: calling a KERNAL routine that isn't there ran through zeros
+    // (BRK) for ever with nothing on the screen.
+    #[test]
+    fn calling_a_missing_rom_routine_says_so() {
+        let mut m = Machine::new();
+        m.launch_prg(&[0x00, 0xC0, 0xA9, 0x41, 0x20, 0xD2, 0xFF, 0x60]).unwrap(); // LDA #'A'; JSR $FFD2; RTS
+        m.frame();
+        let why = m.halt_reason().unwrap();
+        assert!(why.contains("ROM") && why.contains("$FFD2"), "{why}");
+    }
+
+    // Regression: RTS at the end of a program returned to whatever was on the stack.
+    #[test]
+    fn program_ending_in_rts_returns_to_the_prompt() {
+        let mut m = Machine::new();
+        m.launch_prg(&[0x00, 0xC0, 0xA9, 0x01, 0x8D, 0x00, 0x04, 0x60]).unwrap();
+        assert!(!m.finished());
+        for _ in 0..5 {
+            m.frame();
+        }
+        assert_eq!((m.finished(), m.halt_reason(), m.bus.ram[0x0400]), (true, None, 1));
+        let mut m = real_machine();
+        m.launch_prg(&[0x00, 0xC0, 0x60]).unwrap();
+        m.cpu.step(&mut m.bus);
+        assert_eq!(m.cpu.pc, BASIC_WARM_START);
     }
 
     #[test]

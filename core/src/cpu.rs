@@ -711,7 +711,13 @@ impl Cpu {
                         self.a = v;
                         self.x = v;
                         self.update_nz(v);
-                        base_cycles - 2
+                        // A read, so the indexed modes cost less than a store
+                        // unless they cross a page.
+                        match mode {
+                            AddrMode::IndY => 5 + self.crossed as u32,
+                            AddrMode::AbsY => 4 + self.crossed as u32,
+                            _ => base_cycles - 2,
+                        }
                     }
                     6 => {
                         // DCP

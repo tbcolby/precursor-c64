@@ -24,6 +24,19 @@ pub enum PrgError {
     BadLoadAddress(u16),
 }
 
+impl PrgError {
+    /// What to tell the person who picked the file.
+    pub fn text(&self) -> String {
+        match self {
+            PrgError::TooShort => "The file is empty or cut short. A .prg has two bytes for the address, then the program.".into(),
+            PrgError::TooLarge => "The program doesn't fit: it would run past the end of the C64's memory.".into(),
+            PrgError::BadLoadAddress(a) => format!(
+                "This doesn't look like a .prg file: it asks to be loaded at ${a:04X}, where the C64 keeps its own workings."
+            ),
+        }
+    }
+}
+
 /// A parsed .PRG: load address and payload.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Prg<'a> {
@@ -123,6 +136,28 @@ pub enum ImportError {
     BadName,
     BadPrg(PrgError),
     BadRomSize { kind: RomKind, got: usize },
+}
+
+impl ImportError {
+    /// What to tell the person who sent the file.
+    pub fn text(&self) -> String {
+        match self {
+            ImportError::Empty => "Nothing arrived.".into(),
+            ImportError::TooLarge => "The file is bigger than 64 KB, so it can't be a C64 program.".into(),
+            ImportError::NoName => {
+                "The name is missing. Send one line with a name first, then the file, as on the import screen.".into()
+            }
+            ImportError::BadName => {
+                "That name can't be used. Use up to 32 letters, digits, spaces, dots, dashes or underscores, starting \
+                 with a letter or digit."
+                    .into()
+            }
+            ImportError::BadPrg(e) => e.text(),
+            ImportError::BadRomSize { kind, got } => {
+                format!("A {} ROM is exactly {} bytes. This file has {got}.", kind.key().to_uppercase(), kind.expected_len())
+            }
+        }
+    }
 }
 
 /// A game name: 1-32 characters from `[A-Za-z0-9 ._-]`, not starting with
@@ -255,6 +290,14 @@ mod tests {
         let mut long = vec![b'a'; 100];
         long.push(b'\n');
         assert_eq!(parse_import(&long), Err(ImportError::NoName));
+    }
+
+    #[test]
+    fn errors_are_sentences() {
+        for bad in [&b""[..], b"noname", b"a/b\n\0\xC0\0", b"x\n\0", b"x\n\0\0\0", b"rom:basic\nxx"] {
+            let t = parse_import(bad).unwrap_err().text();
+            assert!(t.ends_with('.') && !t.contains("Bad") && !t.contains("  "), "{t}");
+        }
     }
 
     #[test]

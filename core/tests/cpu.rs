@@ -567,3 +567,93 @@ fn klaus_functional_test() {
     }
     assert_eq!(last, 0x3469, "trapped at ${last:04X}");
 }
+
+// ---- against the documented rules, written out independently ------------------
+
+/// Cycles for all 256 opcodes from the published NMOS tables, without page
+/// crossings or taken branches. 0 marks the opcodes that jam the CPU.
+#[test]
+fn cycle_counts_match_the_published_table() {
+    #[rustfmt::skip]
+    const T: [u8; 256] = [
+        7,6,0,8,3,3,5,5,3,2,2,2,4,4,6,6, 2,5,0,8,4,4,6,6,2,4,2,7,4,4,7,7,
+        6,6,0,8,3,3,5,5,4,2,2,2,4,4,6,6, 2,5,0,8,4,4,6,6,2,4,2,7,4,4,7,7,
+        6,6,0,8,3,3,5,5,3,2,2,2,3,4,6,6, 2,5,0,8,4,4,6,6,2,4,2,7,4,4,7,7,
+        6,6,0,8,3,3,5,5,4,2,2,2,5,4,6,6, 2,5,0,8,4,4,6,6,2,4,2,7,4,4,7,7,
+        2,6,2,6,3,3,3,3,2,2,2,2,4,4,4,4, 2,6,0,6,4,4,4,4,2,5,2,5,5,5,5,5,
+        2,6,2,6,3,3,3,3,2,2,2,2,4,4,4,4, 2,5,0,5,4,4,4,4,2,4,2,4,4,4,4,4,
+        2,6,2,8,3,3,5,5,2,2,2,2,4,4,6,6, 2,5,0,8,4,4,6,6,2,4,2,7,4,4,7,7,
+        2,6,2,8,3,3,5,5,2,2,2,2,4,4,6,6, 2,5,0,8,4,4,6,6,2,4,2,7,4,4,7,7,
+    ];
+    // Reads with an index that cost one more when they cross a page.
+    let crossing = |op: u8| {
+        let lo = op & 0x1F;
+        let read = op & 0xE0 != 0x80;
+        matches!(lo, 0x11 | 0x19 | 0x1D) && read || matches!(op, 0xBC | 0xBE | 0xB3 | 0xBF | 0x1C | 0x3C | 0x5C | 0x7C | 0xDC | 0xFC)
+    };
+    let mut wrong = Vec::new();
+    for op in 0..=255u8 {
+        if op == 0xBB {
+            continue; // unstable, only skipped here
+        }
+        for cross in [false, true] {
+            let (mut cpu, mut ram) = setup(&[op, 0x40, 0x03]);
+            if cross {
+                cpu.x = 0xFF;
+                cpu.y = 0xFF;
+            }
+            ram.0[0x40] = 0x40;
+            ram.0[0x41] = 0x03;
+            // Branches: flags that don't take them.
+            if op & 0x1F == 0x10 {
+                let flag = [N, V, C, Z][(op >> 6) as usize];
+                cpu.p = if op & 0x20 == 0 { flag } else { 0 };
+            }
+            let c = cpu.step(&mut ram);
+            if cpu.halted {
+                assert_eq!(T[op as usize], 0, "{op:02X} jams");
+                continue;
+            }
+            let want = T[op as usize] as u32 + (cross && crossing(op)) as u32;
+            if c != want {
+                wrong.push(format!("{op:02X} cross {cross}: {c}, should be {want}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// ADC, SBC and CMP for every A, operand and carry against a bit-by-bit adder.
+#[test]
+fn arithmetic_matches_a_bit_by_bit_adder_for_all_inputs() {
+    let (mut cpu, mut ram) = setup(&[]);
+    for op in [0x69u8, 0xE9, 0xC9] {
+        for a in 0..=255u8 {
+            for v in 0..=255u8 {
+                for carry in [false, true] {
+                    ram.0[0x0200] = op;
+                    ram.0[0x0201] = v;
+                    cpu.pc = 0x0200;
+                    cpu.a = a;
+                    cpu.p = if carry { C } else { 0 };
+                    cpu.step(&mut ram);
+                    let b = if op == 0x69 { v } else { !v };
+                    let mut c = if op == 0xC9 { true } else { carry };
+                    let (mut r, mut into_top) = (0u8, false);
+                    for i in 0..8 {
+                        let (x, y) = (a >> i & 1 == 1, b >> i & 1 == 1);
+                        into_top = c;
+                        r |= ((x ^ y ^ c) as u8) << i;
+                        c = (x && y) || (c && (x || y));
+                    }
+                    let mut want = (if r == 0 { Z } else { 0 }) | (r & N) | (if c { C } else { 0 });
+                    if op != 0xC9 && c != into_top {
+                        want |= V;
+                    }
+                    assert_eq!(cpu.p & (N | V | Z | C), want, "{op:02X} a {a:02X} v {v:02X} carry {carry}");
+                    assert_eq!(cpu.a, if op == 0xC9 { a } else { r });
+                }
+            }
+        }
+    }
+}
