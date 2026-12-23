@@ -14,7 +14,9 @@ const ROWS: usize = FB_LEN / ROW_BYTES / DOWN;
 const BLOCKS: usize = ACROSS * DOWN;
 /// Changes of brightness in a second that are fine: three there and back.
 const MOST: usize = 6;
-const SECOND_MS: u64 = 1000;
+/// A second, and a quarter more: a picture can reach the screen late, and the
+/// next one on time, so what was spread over more than a second may not be.
+const WINDOW_MS: u64 = 1250;
 
 #[derive(Clone, Copy, Default)]
 struct Block {
@@ -39,8 +41,8 @@ impl Calm {
     /// May this picture be shown at this time? If the answer is yes it counts
     /// as shown.
     pub fn allow(&mut self, picture: &[u8], now_ms: u64) -> bool {
-        // Times start at one second, so that 0 is long ago.
-        let now = now_ms + SECOND_MS;
+        // Times start one window in, so that 0 is long ago.
+        let now = now_ms + WINDOW_MS;
         let mut next = [(0u8, false); BLOCKS];
         let mut many = 0;
         for (i, (b, n)) in self.blocks.iter().zip(&mut next).enumerate() {
@@ -54,7 +56,7 @@ impl Calm {
             let light = lit as u8; // 240 at most
             *n = (light, Self::turns(b, light));
             let recent = b.turned[MOST - n.1 as usize];
-            many += (recent + SECOND_MS > now) as usize;
+            many += (recent + WINDOW_MS > now) as usize;
         }
         if many * 4 >= BLOCKS {
             return false;
