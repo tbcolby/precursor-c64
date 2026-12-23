@@ -32,7 +32,7 @@ impl Best {
 }
 
 /// The order of the programs on the menu. Their numbers never change.
-pub const MENU: &[usize] = &[0, 1, 2, 3];
+pub const MENU: &[usize] = &[4, 0, 2, 1, 3];
 
 pub static BUILTINS: &[Builtin] = &[
     Builtin {
@@ -70,6 +70,15 @@ pub static BUILTINS: &[Builtin] = &[
         best: None,
         port: None,
         feel: Feel::Hold,
+    },
+    Builtin {
+        name: "Rooftops",
+        about: "Run across the town at night. Jump the gaps, and once more in the air if you have to. Mind the chimneys and the birds, and catch the parcels. Each night is faster.",
+        keys: "Space or the up arrow jumps",
+        prg: include_bytes!("../programs/rooftops.prg"),
+        best: Some(Best { at: 0x02A8, len: 5 }),
+        port: Some(1),
+        feel: Feel::Tap,
     },
 ];
 
@@ -247,5 +256,50 @@ mod tests {
         let mut m = MENU.to_vec();
         m.sort();
         assert_eq!(m, (0..BUILTINS.len()).collect::<Vec<_>>());
+    }
+
+    /// Plays by looking a little ahead. Returns the night it got to.
+    #[test]
+    fn rooftops_can_be_played_well_and_keeps_the_best() {
+        use crate::memory::joy::FIRE;
+        let mut m = start("Rooftops");
+        m.port = Some(1);
+        wait(&mut m, 30);
+        assert!(row(&m, 2).contains("R O O F T O P S"), "{}", row(&m, 2));
+        m.push_stick(FIRE);
+        wait(&mut m, 30);
+        assert!(row(&m, 2).contains("NIGHT 1"));
+        let (mut night, mut frames, mut quiet) = (0, 0, 0);
+        while m.peek(0x34) != 0 && frames < 60_000 && !row(&m, 2).contains("GAME") && !row(&m, 2).contains("NEW") {
+            m.frame();
+            frames += 1;
+            quiet -= 1;
+            night = night.max(m.bus.ram[0x21]);
+            let z = |a: usize| m.bus.ram[a] as i32;
+            let column = |px: i32| (z(0x1E) + (z(0x12) + px) / 8) as usize & 63;
+            let roof = |px: i32| z(0xC000 + column(px));
+            let speed = z(0x15) + 1;
+            let ahead = |n: i32| roof(86 + n);
+            let jump = if z(0x1A) == 0 {
+                let edge = ahead(speed * 3) == 255 || ahead(speed * 3) < z(0x16) - 4;
+                edge || (0..4).any(|i| m.bus.ram[0xC040 + column(84 + 14 + i * 4)] == 1)
+            } else {
+                // Coming down short of the next roof, or level with something.
+                let falling = (1..0x80).contains(&m.bus.ram[0x19]);
+                let below = (0..3).map(|i| ahead(i * speed * 3)).min().unwrap();
+                falling && z(0x1B) == 1 && (below == 255 && z(0x16) > 120 || below != 255 && z(0x16) + 14 > below && ahead(0) == 255)
+            };
+            if jump && quiet <= 0 {
+                m.push_stick(FIRE);
+                quiet = 8;
+            }
+        }
+        let score = |m: &Machine, at: usize| (0..5).fold(0u32, |v, i| v * 10 + m.bus.ram[at + i] as u32);
+        eprintln!("night {night}, {frames} frames, score {}", score(&m, 0x02B0));
+        assert!(night >= 2 && frames > 3000, "night {night} after {frames}");
+        wait(&mut m, 60);
+        assert!(row(&m, 2).contains("A NEW BEST"), "{}", row(&m, 2));
+        assert_eq!(score(&m, 0x02A8), score(&m, 0x02B0));
+        assert_eq!(m.halt_reason(), None);
     }
 }

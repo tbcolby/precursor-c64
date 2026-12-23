@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """The built-in C64 programs, all original, and the tiny 6502 assembler that builds them.
 
-    python3 core/programs/build.py      # writes snake.prg, maze.prg, plasma.prg, rain.prg
+    python3 core/programs/build.py      # writes every .prg
+
+Three programs have their source in .s files next to this one (rooftops, swarm,
+raster); {name} in them is filled in with a table made here.
 
 The .prg files are checked in, so building the app doesn't need Python. No
 Commodore code or data is used.
@@ -17,8 +20,9 @@ o('ldx',im=0xA2,zp=0xA6,ab=0xAE,aby=0xBE);o('ldy',im=0xA0,zp=0xA4,ab=0xAC,abx=0x
 o('stx',zp=0x86,ab=0x8E);o('sty',zp=0x84,ab=0x8C)
 o('inc',zp=0xE6,ab=0xEE);o('dec',zp=0xC6,ab=0xCE);o('cpx',im=0xE0,zp=0xE4);o('cpy',im=0xC0,zp=0xC4)
 o('asl',ac=0x0A,zp=6);o('lsr',ac=0x4A,zp=0x46);o('rol',ac=0x2A,zp=0x26);o('ror',ac=0x6A,zp=0x66)
+o('asl',ab=0x0E,zpx=0x16,abx=0x1E);o('lsr',ab=0x4E,zpx=0x56);o('rol',ab=0x2E);o('ror',ab=0x6E);o('sty',zpx=0x94);o('stx',zpy=0x96);o('ldx',zpy=0xB6);o('inc',zpx=0xF6);o('dec',zpx=0xD6)
 o('inc',abx=0xFE);o('dec',abx=0xDE);o('jmp',ab=0x4C);o('jsr',ab=0x20);o('bit',ab=0x2C,zp=0x24)
-for m,c in dict(clc=0x18,sec=0x38,sei=0x78,cli=0x58,tax=0xAA,tay=0xA8,txa=0x8A,tya=0x98,inx=0xE8,iny=0xC8,dex=0xCA,dey=0x88,rts=0x60,pha=0x48,pla=0x68,nop=0xEA).items(): o(m,imp=c)
+for m,c in dict(clc=0x18,sec=0x38,sei=0x78,cli=0x58,tax=0xAA,tay=0xA8,txa=0x8A,tya=0x98,inx=0xE8,iny=0xC8,dex=0xCA,dey=0x88,rts=0x60,pha=0x48,pla=0x68,nop=0xEA,rti=0x40,txs=0x9A,tsx=0xBA,cld=0xD8,php=0x08,plp=0x28).items(): o(m,imp=c)
 BR=dict(bne=0xD0,beq=0xF0,bcc=0x90,bcs=0xB0,bpl=0x10,bmi=0x30)
 def asm(src,org=0x0810):
     lab={}
@@ -45,6 +49,8 @@ def asm(src,org=0x0810):
             if '=' in ln and re.match(r'\w+\s*=',ln):
                 k,v=ln.split('=',1); lab[k.strip()]=ev(v,ps); continue
             p=ln.split(None,1); mn=p[0]; a=p[1].strip() if len(p)>1 else ''
+            if mn=='.org':
+                t=ev(a,ps); assert t>=pc,(ln,hex(pc)); out+=bytes(t-pc); pc=t; continue
             if mn=='.byte':
                 for q in a.split(','): out.append(ev(q,ps)&255); pc+=1
                 continue
@@ -67,6 +73,28 @@ def asm(src,org=0x0810):
             if n==2: out+=bytes([v&255,v>>8&255])
             pc+=1+n
     return bytes(out)
+def source(name,**data):
+    s=open(os.path.join(os.path.dirname(os.path.abspath(__file__)),name+'.s')).read()
+    for k,v in data.items(): s=s.replace('{'+k+'}',v)
+    return prg(s)
+def art(text):
+    """Pictures as rows of # and ., side by side or one after another, 24 wide: 64 bytes each."""
+    rows=[r.strip() for r in text.strip().split('\n')]; out=[]
+    for n in range(0,len(rows),21):
+        for r in rows[n:n+21]:
+            r=r.ljust(24,'.')[:24]; v=int(r.replace('#','1').replace('.','0'),2)
+            out+=[v>>16,v>>8&255,v&255]
+        out+=[0]*(64*(n//21+1)-len(out))
+    return out
+def grow(sprite):
+    """A sprite's outline: every pixel next to one of its own."""
+    g=[[sprite[y*3+x//8]>>(7-x%8)&1 for x in range(24)] for y in range(21)]; out=[]
+    for y in range(21):
+        v=0
+        for x in range(24):
+            v=v<<1|any(g[b][a] for b in range(max(0,y-1),min(21,y+2)) for a in range(max(0,x-1),min(24,x+2)))
+        out+=[v>>16,v>>8&255,v&255]
+    return out+[0]
 def prg(src):
     # 2027 SYS2064
     b=bytes([0x0B,0x08,0xEB,0x07,0x9E])+b'2064'+bytes(3)
@@ -900,6 +928,7 @@ rn: dex
 '''+VSYNC+'''
 rowl: '''+by([(0x400+40*i)&255 for i in range(25)])+'''
 rowh: '''+by([(0x400+40*i)>>8 for i in range(25)]))
+exec(open(os.path.join(os.path.dirname(os.path.abspath(__file__)),'pictures.py')).read())
 B=os.path.dirname(os.path.abspath(__file__))
-for n,b in dict(snake=snake,maze=maze,plasma=plasma,rain=rain).items():
+for n,b in dict(rooftops=rooftops,snake=snake,maze=maze,plasma=plasma,rain=rain).items():
     open(f'{B}/{n}.prg','wb').write(b); print(n,len(b),'bytes, ends at',hex(0x801+len(b)-2))
