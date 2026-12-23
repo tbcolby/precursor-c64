@@ -163,6 +163,15 @@ impl Setup {
     }
 }
 
+/// A list as it is on the screen, to redraw only what changes.
+struct Shown {
+    title: String,
+    labels: Vec<String>,
+    list: ListState,
+    note: String,
+    status: String,
+}
+
 /// The PDDB as a place for `vault`.
 struct Kept<'a>(&'a Store);
 
@@ -188,6 +197,8 @@ pub struct App {
     /// The selection in the overlay.
     over: ListState,
     visible_rows: usize,
+    /// The list on the screen, if that is what's on it.
+    on_screen: Option<Shown>,
     game_list: Vec<String>,
     status: String,
     /// Heading and text of the notice screen.
@@ -244,6 +255,7 @@ impl App {
             list: ListState::default(),
             over: ListState::default(),
             visible_rows: 6,
+            on_screen: None,
             game_list: Vec::new(),
             status: String::new(),
             notice: Default::default(),
@@ -1178,7 +1190,9 @@ impl App {
 
     /// What `draw(false)`, which follows every key, leaves alone.
     fn draw_after_key(&mut self) {
-        if self.overlay != Overlay::None || self.mode == Mode::Running {
+        if self.overlay != Overlay::None {
+            self.draw_overlay();
+        } else if self.mode == Mode::Running {
             self.draw(true);
         }
     }
@@ -1191,6 +1205,9 @@ impl App {
         if !self.foreground {
             return;
         }
+        if full || self.overlay == Overlay::None && self.mode != Mode::Menu {
+            self.on_screen = None;
+        }
         match (self.overlay, self.mode) {
             (Overlay::None, Mode::Menu) => self.draw_menu(),
             (Overlay::None, Mode::Importing) => self.draw_importing(),
@@ -1202,24 +1219,51 @@ impl App {
         }
     }
 
-    fn draw_list(&mut self, title: &str, hint: &str, labels: &[String], list: ListState, note: &str) {
-        self.screen.clear();
-        let top = self.screen.header(title);
-        let bottom = self.screen.footer(hint);
+    fn draw_list(&mut self, title: &str, hint: &str, labels: Vec<String>, list: ListState, note: String) {
+        let new = Shown { title: title.into(), labels, list, note, status: self.status.clone() };
+        let bottom = self.screen.size().y - self.screen.line_height(GlyphStyle::Small) - 6;
         let lh = self.screen.line_height(GlyphStyle::Small);
         let notes = bottom - 6 * lh;
-        self.visible_rows = self.screen.list(top, notes - 4, labels, &list);
-        self.screen.line(Point::new(0, notes), Point::new(self.screen.size().x - 1, notes));
-        self.screen.para(notes + 6, bottom - if self.status.is_empty() { 0 } else { 2 * lh }, GlyphStyle::Small, note);
-        if !self.status.is_empty() && note != self.status {
-            self.screen.para(bottom - 2 * lh, bottom, GlyphStyle::Small, &self.status);
+        let top = 2 + self.screen.line_height(GlyphStyle::Bold) + 6;
+        let row = self.screen.line_height(GlyphStyle::Regular) + 4;
+        let old = self.on_screen.take().filter(|o| {
+            o.title == new.title && o.labels.len() == new.labels.len() && o.list.top == list.top
+        });
+        if let Some(old) = &old {
+            // The same list: only the rows that look different.
+            for i in list.top..(list.top + self.visible_rows).min(new.labels.len()) {
+                let (was, is) = (old.list.selected == i, list.selected == i);
+                if was == is && old.labels[i] == new.labels[i] {
+                    continue;
+                }
+                let y = top + (i - list.top) as isize * row;
+                let one = ListState { selected: if is { 0 } else { 1 }, top: 0 };
+                self.screen.list(y, y + row, &new.labels[i..i + 1], &one);
+            }
+        } else {
+            self.screen.clear();
+            self.screen.header(title);
+            self.screen.footer(hint);
+            self.visible_rows = self.screen.list(top, notes - 4, &new.labels, &list);
+            self.screen.line(Point::new(0, notes), Point::new(self.screen.size().x - 1, notes));
+        }
+        if old.as_ref().is_none_or(|o| o.note != new.note || o.status != new.status) {
+            if old.is_some() {
+                self.screen.fill(Point::new(0, notes + 2), Point::new(self.screen.size().x - 1, bottom), PixelColor::Light);
+            }
+            let status = !new.status.is_empty() && new.note != new.status;
+            self.screen.para(notes + 6, bottom - if status { 2 * lh } else { 0 }, GlyphStyle::Small, &new.note);
+            if status {
+                self.screen.para(bottom - 2 * lh, bottom, GlyphStyle::Small, &new.status);
+            }
         }
         self.screen.flush();
+        self.on_screen = Some(new);
     }
 
     fn draw_menu(&mut self) {
         let (labels, note) = (self.menu_labels(), self.menu_note());
-        self.draw_list("Commodore 64", "↑↓ pick · ⏎ run · Backspace leaves", &labels, self.list, &note);
+        self.draw_list("Commodore 64", "↑↓ pick · ⏎ run · Backspace leaves", labels, self.list, note);
     }
 
     fn draw_overlay(&mut self) {
@@ -1232,7 +1276,7 @@ impl App {
             _ => (name, "⏎ pick · F4 goes on"),
         };
         let (labels, note) = (self.overlay_labels(), self.overlay_note());
-        self.draw_list(&title, hint, &labels, self.over, &note);
+        self.draw_list(&title, hint, labels, self.over, note);
     }
 
     fn draw_notice(&mut self) {
