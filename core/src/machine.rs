@@ -1,27 +1,36 @@
-//! The whole machine: CPU + bus + key queue, a frame loop, and PRG launching.
+//! The whole machine: CPU + bus + key queue + joystick + disk, a frame loop,
+//! starting programs, and saving the state.
 
-use crate::cpu::{Cpu, MemAccess};
-use crate::keyboard::{self, Edge, KeyQueue};
-use crate::memory::C64Memory;
+use crate::cpu::Cpu;
+use crate::disk::Disk;
+use crate::joystick::Joystick;
+use crate::kernal::STOP;
+use crate::keyboard::{self, Edge, KeyQueue, Stroke};
+use crate::memory::{C64Memory, BASIC_LEN, CHARGEN_LEN, KERNAL_AT, KERNAL_LEN};
 use crate::prg::{Prg, PrgError};
 use crate::rom_stub;
-use crate::vic;
+use crate::state::State;
+use crate::{lz, vic};
 
-/// Cycles per emulated frame (~50 ms of C64 time at 1 MHz).
-pub const CYCLES_PER_FRAME: u32 = 50_000;
+/// Cycles per emulated frame: PAL, 50.12 frames a second.
+pub const CYCLES_PER_FRAME: u32 = vic::FRAME_CYCLES as u32;
+/// How long a frame lasts, in microseconds.
+pub const FRAME_US: u32 = 19_950;
 
-/// The KERNAL's keyboard-wait loop (`LDA $C6 / STA $CC / STA $0292 / BEQ`) in
-/// the stock 901227-03 ROM: the machine is at the READY prompt when the PC is here.
+/// The KERNAL's keyboard-wait loop in the stock 901227-03 ROM: the machine is
+/// at the READY prompt when the PC is here.
 const KERNAL_IDLE: core::ops::RangeInclusive<u16> = 0xE5CD..=0xE5D4;
 /// BASIC's "print READY and wait for a line".
 const BASIC_WARM_START: u16 = 0xA474;
 /// Boot budget with real ROMs: the stock KERNAL reaches READY in about 2 million cycles.
-pub const BOOT_BUDGET_CYCLES: u64 = 3_000_000;
+pub const BOOT_BUDGET_CYCLES: u32 = 3_000_000;
+/// First bytes of a saved state; the last one is the version.
+const STATE_MAGIC: [u8; 4] = *b"C64\x01";
 
 /// Which ROMs are in the machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RomMode {
-    /// Built-in stub: clears the screen, prints a banner, spins. No BASIC.
+    /// The built-in stand-in: the KERNAL's routines, no BASIC.
     Stub,
     /// User-provided BASIC + KERNAL.
     Real,
@@ -41,7 +50,7 @@ pub struct Launched {
     /// How the program was started.
     pub how: Start,
     /// With real ROMs: false if the READY prompt was never detected within the
-    /// boot budget (custom KERNAL?). The program was injected anyway.
+    /// boot budget (custom KERNAL?). The program was started anyway.
     pub booted: bool,
 }
 
@@ -57,10 +66,17 @@ pub struct Machine {
     pub cpu: Cpu,
     pub bus: C64Memory,
     keys: KeyQueue,
-    /// Strokes currently applied to the matrix, so release removes shift too.
-    shift_down: bool,
+    /// Keys to hold while others are typed (C=, CTRL).
+    pub joystick: Joystick,
+    /// Joystick port in use: 0 is port 1, 1 is port 2. None: no joystick.
+    pub port: Option<usize>,
+    restore_frames: u8,
+    /// The port the program seems to read, worked out from time to time.
+    guess: Option<usize>,
+    pub disk: Option<Disk>,
     pub mode: RomMode,
-    stub_idle: u16,
+    /// Where the real KERNAL's LOAD and SAVE go on.
+    pub(crate) original: (u16, u16),
     pub frames: u64,
 }
 
@@ -73,175 +89,267 @@ pub struct RomSet<'a> {
 }
 
 impl Machine {
-    /// A machine with the built-in stub ROM and font.
+    /// A machine with the built-in stand-in ROM and font.
     pub fn new() -> Self { Self::with_roms(&RomSet::default()) }
 
     /// BASIC and KERNAL are used only as a pair; the character ROM is separate
     /// (the built-in font stands in when it's absent).
     pub fn with_roms(roms: &RomSet) -> Self {
         let mut bus = C64Memory::new();
-        let (stub, stub_idle) = rom_stub::stub_kernal();
         let mut mode = RomMode::Stub;
+        let mut original = (0, 0);
         match (roms.basic, roms.kernal) {
-            (Some(b), Some(k)) if b.len() == crate::memory::BASIC_LEN && k.len() == crate::memory::KERNAL_LEN => {
+            (Some(b), Some(k)) if b.len() == BASIC_LEN && k.len() == KERNAL_LEN => {
                 bus.load_basic_rom(b);
                 bus.load_kernal_rom(k);
                 mode = RomMode::Real;
+                // LOAD and SAVE stop the CPU, see `kernal`. Both are a JMP in
+                // the jump table; anything else is left alone.
+                if k[0x1FD5] == 0x4C && k[0x1FD8] == 0x4C {
+                    original = (u16::from_le_bytes([k[0x1FD6], k[0x1FD7]]), u16::from_le_bytes([k[0x1FD9], k[0x1FDA]]));
+                    bus.ram[KERNAL_AT + 0x1FD5] = STOP;
+                    bus.ram[KERNAL_AT + 0x1FD8] = STOP;
+                }
             }
             _ => {
-                bus.load_kernal_rom(&stub);
-                bus.load_basic_rom(&[rom_stub::UNUSED; crate::memory::BASIC_LEN]);
+                bus.load_basic_rom(&vec![STOP; BASIC_LEN]);
+                bus.load_kernal_rom(&rom_stub::kernal());
             }
         }
         match roms.chargen {
-            Some(c) if c.len() == crate::memory::CHARGEN_LEN => bus.load_chargen_rom(c),
+            Some(c) if c.len() == CHARGEN_LEN => bus.load_chargen_rom(c),
             _ => bus.load_chargen_rom(&rom_stub::builtin_font()),
         }
-        let mut m = Machine { cpu: Cpu::new(), bus, keys: KeyQueue::default(), shift_down: false, mode, stub_idle, frames: 0 };
-        m.cpu.reset(&m.bus);
+        let mut m = Machine {
+            cpu: Cpu::new(),
+            bus,
+            keys: KeyQueue::default(),
+            joystick: Joystick::new(),
+            port: None,
+            restore_frames: 0,
+            guess: None,
+            disk: None,
+            mode,
+            original,
+            frames: 0,
+        };
+        m.cold_reset();
         m
     }
 
+    /// The reset button: memory stays, everything starts again.
     pub fn reset(&mut self) {
         self.keys.clear();
-        self.bus.cia1.release_all();
-        self.shift_down = false;
-        self.cpu.reset(&self.bus);
-    }
-
-    /// Run at least `cycles` cycles. The CIA IRQ line is level-triggered: the
-    /// CPU takes it whenever it is asserted and the I flag is clear.
-    pub fn run_cycles(&mut self, cycles: u32) {
-        let mut done = 0u32;
-        while done < cycles {
-            if self.cpu.halted {
-                break;
-            }
-            let mut c = self.cpu.step(&mut self.bus);
-            if self.bus.irq_line() && self.cpu.p & 0x04 == 0 {
-                self.cpu.irq(&mut self.bus);
-                c += 7;
-            }
-            done += c;
-            self.cpu.cycles += c as u64;
-            self.bus.tick_cia(c);
+        self.joystick.release();
+        self.guess = None;
+        self.bus.reset();
+        self.cpu.clock = 0;
+        self.cpu.reset(&mut self.bus);
+        if self.mode == RomMode::Stub {
+            self.stub_start();
         }
     }
 
-    /// One frame: run the CPU, advance the key queue, render the VIC.
-    pub fn frame(&mut self) {
-        self.run_cycles(CYCLES_PER_FRAME);
-        self.apply_key_edge();
-        self.bus.render_vic();
+    /// Off and on again.
+    pub fn cold_reset(&mut self) {
+        // Memory comes up in stripes, as it does on many machines.
+        for (i, b) in self.bus.ram[2..0x1_0000].iter_mut().enumerate() {
+            *b = if (i + 2) & 0x40 == 0 { 0 } else { 0xFF };
+        }
+        self.bus.vic.color_ram.fill(0);
+        self.frames = 0;
+        self.reset();
+    }
+
+    /// Run to a time in this frame.
+    fn run_until(&mut self, end: i32) {
+        use crate::cpu::MemAccess;
+        loop {
+            if self.bus.limit() <= self.cpu.clock {
+                self.bus.events(&mut self.cpu.clock);
+            }
+            if self.cpu.clock >= end {
+                return;
+            }
+            if self.bus.nmi {
+                self.bus.nmi = false;
+                self.cpu.nmi(&mut self.bus);
+            } else if self.bus.irq_line() && !self.cpu.halted {
+                self.cpu.irq(&mut self.bus);
+            }
+            self.cpu.irq_due = false;
+            let limit = self.bus.limit().min(end);
+            self.cpu.run(&mut self.bus, limit);
+            if self.cpu.halted && !self.trap() {
+                // Stopped for good, but the picture goes on.
+                self.cpu.clock = limit.max(self.cpu.clock);
+            }
+        }
+    }
+
+    fn end_frame(&mut self) {
+        let clock = self.cpu.clock;
+        self.bus.rebase(clock);
+        self.cpu.clock -= vic::FRAME_CYCLES;
+    }
+
+    /// Run at least `cycles` cycles without touching the keys or the picture.
+    pub fn run_cycles(&mut self, cycles: u32) {
+        let draw = core::mem::replace(&mut self.bus.vic.draw, false);
+        let mut left = cycles as i32;
+        while left > 0 {
+            let start = self.cpu.clock;
+            self.run_until((start + left).min(vic::FRAME_CYCLES));
+            left -= self.cpu.clock - start;
+            if self.cpu.clock >= vic::FRAME_CYCLES {
+                self.end_frame();
+            }
+        }
+        self.bus.vic.draw = draw;
+    }
+
+    /// One frame, drawn.
+    pub fn frame(&mut self) { self.run_frame(true); }
+
+    /// One frame. Without `draw` everything happens except the picture, which
+    /// stays as it was.
+    pub fn run_frame(&mut self, draw: bool) {
+        self.input();
+        self.bus.vic.draw = draw;
+        self.run_until(vic::FRAME_CYCLES);
+        self.end_frame();
         self.frames += 1;
+        if self.frames % 25 == 0 {
+            // Half a second of what the program read.
+            let w = core::mem::take(&mut self.bus.watch);
+            if w.port2 >= 3 {
+                self.guess = Some(1);
+            } else if w.port1 >= 3 {
+                self.guess = Some(0);
+            }
+        }
     }
 
     pub fn framebuffer(&self) -> &[u8] { &self.bus.vic.framebuffer }
 
+    /// The joystick port (0 or 1) that the program has been seen reading.
+    pub fn guessed_port(&self) -> Option<usize> { self.guess }
+
+    /// Keys, joystick and RESTORE for the coming frame.
+    fn input(&mut self) {
+        self.apply_key_edge();
+        let stick = self.joystick.tick();
+        self.bus.joystick = [0; 2];
+        if let Some(p) = self.port {
+            self.bus.joystick[p & 1] = stick;
+        }
+        self.bus.restore = self.restore_frames > 0;
+        self.restore_frames = self.restore_frames.saturating_sub(1);
+        self.bus.nmi_edge();
+    }
+
+    fn matrix(&mut self, s: Stroke, down: bool) {
+        let mut set = |p: keyboard::MatrixPos| {
+            let k = &mut self.bus.keys[p.col as usize & 7];
+            *k = if down { *k & !(1 << p.row) } else { *k | 1 << p.row };
+        };
+        set(s.pos);
+        if s.shift {
+            set(keyboard::LSHIFT);
+        }
+    }
+
     fn apply_key_edge(&mut self) {
         match self.keys.tick() {
             Edge::None => {}
-            Edge::Press(s) => {
-                if s.shift {
-                    self.bus.cia1.key_press(keyboard::LSHIFT.col, keyboard::LSHIFT.row);
-                    self.shift_down = true;
-                }
-                self.bus.cia1.key_press(s.pos.col, s.pos.row);
-            }
-            Edge::Release(s) => {
-                self.bus.cia1.key_release(s.pos.col, s.pos.row);
-                if self.shift_down {
-                    self.bus.cia1.key_release(keyboard::LSHIFT.col, keyboard::LSHIFT.row);
-                    self.shift_down = false;
-                }
-            }
+            Edge::Press(s) => self.matrix(s, true),
+            Edge::Release(s) => self.matrix(s, false),
         }
     }
 
     /// Queue a key press from a Precursor character. Returns false if it has no mapping.
-    pub fn press_char(&mut self, ch: char) -> bool {
-        match keyboard::map_key(ch) {
-            Some(s) => {
-                self.keys.push(s);
-                true
-            }
-            None => false,
-        }
+    pub fn press_char(&mut self, ch: char) -> bool { keyboard::map_key(ch).map(|s| self.keys.push(s)).is_some() }
+
+    pub fn press(&mut self, s: Stroke) { self.keys.push(s); }
+
+    /// Queue a C64 function key, 1 to 8.
+    pub fn press_function(&mut self, n: u8) -> bool { keyboard::function_key(n).map(|s| self.keys.push(s)).is_some() }
+
+    /// Push the joystick (see [`crate::memory::joy`]).
+    pub fn push_stick(&mut self, what: u8) { self.joystick.press(what); }
+
+    /// The RESTORE key, which interrupts whatever is running.
+    pub fn press_restore(&mut self) { self.restore_frames = 3; }
+
+    /// Let go of all keys and the joystick.
+    pub fn release_all(&mut self) {
+        self.keys.clear();
+        self.joystick.release();
+        self.bus.keys = [0xFF; 8];
     }
 
-    /// Queue a C64 function key (1..3 = F1, F3, F5).
-    pub fn press_function(&mut self, n: u8) -> bool {
-        match keyboard::map_function_key(n) {
-            Some(s) => {
-                self.keys.push(s);
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// Run until the KERNAL is waiting for a key (real ROMs) or the stub has
-    /// finished initialising. Returns false if that wasn't seen in the budget.
+    /// Reset and run until the machine is ready for a program. Returns false
+    /// if that wasn't seen in the budget.
     pub fn boot(&mut self) -> bool {
-        self.reset();
-        let start = self.cpu.cycles;
-        while self.cpu.cycles - start < BOOT_BUDGET_CYCLES && !self.cpu.halted {
-            self.run_cycles(2_000);
-            let pc = self.cpu.pc;
-            let idle = match self.mode {
-                RomMode::Real => KERNAL_IDLE.contains(&pc),
-                RomMode::Stub => pc == self.stub_idle,
-            };
-            if idle {
-                self.bus.render_vic();
+        self.cold_reset();
+        let mut left = BOOT_BUDGET_CYCLES as i32;
+        while left > 0 && !self.cpu.halted {
+            if self.at_prompt() {
+                self.run_frame(true);
                 return true;
             }
+            self.run_cycles(2_000);
+            left -= 2_000;
         }
-        self.bus.render_vic();
+        self.run_frame(true);
         false
+    }
+
+    fn at_prompt(&self) -> bool {
+        match self.mode {
+            RomMode::Real => KERNAL_IDLE.contains(&self.cpu.pc),
+            RomMode::Stub => self.cpu.pc == rom_stub::IDLE,
+        }
     }
 
     /// Boot, copy the program in and start it. See [`Start`].
     ///
-    /// * Real ROMs, BASIC program: set the BASIC pointers and type `RUN`.
-    /// * Programs with a `SYS` stub, or machine code at another address: jump
-    ///   to the target. (With real ROMs the program is loaded as if by
-    ///   `LOAD"x",8,1`, then `SYS`.)
-    /// * Stub ROM, plain BASIC program: refused (`NeedsBasicRom`).
+    /// * Real ROMs, program at $0801: set the BASIC pointers and type `RUN`.
+    /// * Programs with a `SYS` line, without ROMs: jump to its target.
+    /// * Machine code elsewhere: jump to where it was loaded, or through the
+    ///   output vector if the program put its own address there to start itself.
+    /// * No ROMs, plain BASIC program: refused (`NeedsBasicRom`).
     pub fn launch_prg(&mut self, file: &[u8]) -> Result<Launched, LaunchError> {
         let prg = Prg::parse(file).map_err(LaunchError::Prg)?;
+        let basic = prg.load == 0x0801;
         let sys = prg.sys_target();
-        if self.mode == RomMode::Stub && prg.load == 0x0801 && sys.is_none() {
+        if self.mode == RomMode::Stub && basic && sys.is_none() {
             return Err(LaunchError::NeedsBasicRom);
         }
         let booted = self.boot();
-
-        for (i, &b) in prg.data.iter().enumerate() {
-            self.bus.ram[prg.load as usize + i] = b;
+        let at = prg.load as usize;
+        self.bus.ram[at..at + prg.data.len()].copy_from_slice(prg.data);
+        let end = prg.end() as u16;
+        for a in [0x2D, 0x2F, 0x31, 0xAE] {
+            self.bus.ram[a..a + 2].copy_from_slice(&end.to_le_bytes());
         }
-
-        let how = if let Some(target) = sys.or_else(|| (prg.load != 0x0801).then_some(prg.load)) {
+        let how = if basic && booted && self.mode == RomMode::Real {
+            self.type_into_buffer(b"RUN\r");
+            Start::Run
+        } else {
+            let covers = |a: usize| (at..prg.end() as usize - 1).contains(&a);
+            let hooked = covers(0x326).then(|| u16::from_le_bytes([self.bus.ram[0x326], self.bus.ram[0x327]]));
+            let target = sys.or(hooked).unwrap_or(prg.load);
             // A program that ends with RTS goes back to the prompt.
             let back = match self.mode {
                 RomMode::Real => BASIC_WARM_START,
-                RomMode::Stub => self.stub_idle,
+                RomMode::Stub => rom_stub::IDLE,
             } - 1;
-            for b in [(back >> 8) as u8, back as u8] {
-                self.bus.ram[0x0100 + self.cpu.sp as usize] = b;
-                self.cpu.sp = self.cpu.sp.wrapping_sub(1);
-            }
+            self.push((back >> 8) as u8);
+            self.push(back as u8);
             self.cpu.pc = target;
             self.cpu.p &= !0x04; // the KERNAL leaves interrupts enabled
             Start::Jump(target)
-        } else {
-            // BASIC program: end-of-program pointers, then RUN.
-            let end = prg.end() as u16;
-            for (lo, hi) in [(0x2D, 0x2E), (0x2F, 0x30), (0x31, 0x32), (0xAE, 0xAF)] {
-                self.bus.ram[lo] = end as u8;
-                self.bus.ram[hi] = (end >> 8) as u8;
-            }
-            self.type_into_buffer(b"RUN\r");
-            Start::Run
         };
         Ok(Launched { load: prg.load, how, booted })
     }
@@ -259,8 +367,7 @@ impl Machine {
             return None;
         }
         let at = self.cpu.halt_pc;
-        let rom = matches!(at, 0xA000..=0xBFFF | 0xE000..=0xFFFF);
-        Some(if self.mode == RomMode::Stub && rom && self.cpu.last_opcode == rom_stub::UNUSED {
+        Some(if self.mode == RomMode::Stub && self.bus.is_rom(at) {
             format!("Stopped: this program uses the C64's own ROM (${at:04X}). Import your ROM files to run it.")
         } else {
             format!("Stopped: the program ran into ${:02X} at ${at:04X}, which jams the processor.", self.cpu.last_opcode)
@@ -268,10 +375,66 @@ impl Machine {
     }
 
     /// Has the program returned to the built-in prompt, with nothing left to do?
-    pub fn finished(&self) -> bool { self.mode == RomMode::Stub && self.cpu.pc == self.stub_idle }
+    pub fn finished(&self) -> bool { self.mode == RomMode::Stub && self.cpu.pc == rom_stub::IDLE }
 
-    /// Read a byte as the CPU would.
-    pub fn peek(&self, addr: u16) -> u8 { self.bus.read(addr) }
+    /// Read a byte as the CPU would, without disturbing anything.
+    pub fn peek(&self, addr: u16) -> u8 { self.bus.peek(addr) }
+
+    fn state(&mut self, s: &mut State) {
+        let c = &mut self.cpu;
+        for r in [&mut c.a, &mut c.x, &mut c.y, &mut c.sp, &mut c.p, &mut c.last_opcode] {
+            s.u8(r);
+        }
+        s.u16(&mut c.pc);
+        s.i32(&mut c.clock);
+        s.bool(&mut c.halted);
+        s.u16(&mut c.halt_pc);
+        c.clock = c.clock.clamp(0, vic::FRAME_CYCLES);
+        self.bus.state(s);
+    }
+
+    /// Everything needed to go on from here, compressed. ROMs and the disk
+    /// aren't in it.
+    pub fn save_state(&mut self) -> Vec<u8> {
+        let mut s = State::writer();
+        // Keys that are down now won't be when it is loaded.
+        let held = (self.bus.keys, self.bus.joystick, self.bus.restore);
+        self.state(&mut s);
+        (self.bus.keys, self.bus.joystick, self.bus.restore) = held;
+        let mut out = STATE_MAGIC.to_vec();
+        out.push(self.mode as u8);
+        out.extend(lz::compress(&s.finish()));
+        out
+    }
+
+    /// Go on from a saved state. If it can't be used the machine is unchanged,
+    /// and the answer says why.
+    pub fn load_state(&mut self, saved: &[u8]) -> Result<(), &'static str> {
+        const BROKEN: &str = "The saved game is damaged and can't be loaded.";
+        if saved.len() < 5 || saved[..3] != STATE_MAGIC[..3] {
+            return Err(BROKEN);
+        }
+        if saved[3] != STATE_MAGIC[3] {
+            return Err("The saved game is from another version of this app.");
+        }
+        if saved[4] != self.mode as u8 {
+            return Err(if self.mode == RomMode::Real {
+                "This was saved without your ROM files, so it can't go on with them."
+            } else {
+                "This was saved with your BASIC and KERNAL. Import them to go on."
+            });
+        }
+        let data = lz::expand(&saved[5..], 80_000).ok_or(BROKEN)?;
+        // Same length as ours: then every field is there.
+        let mut own = State::writer();
+        self.state(&mut own);
+        let own = own.finish();
+        let mut s = State::reader(if data.len() == own.len() { &data } else { &own });
+        self.state(&mut s);
+        self.keys.clear();
+        self.joystick.release();
+        if data.len() == own.len() { Ok(()) } else { Err(BROKEN) }
+    }
 }
 
 impl Default for Machine {
@@ -279,11 +442,12 @@ impl Default for Machine {
 }
 
 /// Re-exported for the shell's drawing code.
-pub use vic::{changed_cells, HEIGHT, WIDTH};
+pub use vic::{HEIGHT, WIDTH};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cpu::MemAccess;
 
     /// A synthetic KERNAL (original code, not Commodore's): reset sets up the
     /// stack and VIC bank, then loops in the same place the stock ROM waits for
@@ -334,7 +498,6 @@ mod tests {
     fn stub_machine_boots_and_draws_a_banner() {
         let mut m = Machine::new();
         assert!(m.boot(), "stub finishes initialisation");
-        // Row 1 holds "**** C64 EMULATOR ****": screen RAM is non-blank there.
         assert_ne!(m.bus.ram[0x0400 + 40 + 9], 0x20);
         assert!(m.framebuffer().iter().any(|&b| b != 0));
     }
@@ -424,12 +587,12 @@ mod tests {
         // INC $0500; LDA $DC0D; RTI
         let h = [0xEE, 0x00, 0x05, 0xAD, 0x0D, 0xDC, 0x40];
         let o = 0xFF48 - 0xE000;
-        m.bus.roms.kernal[o..o + h.len()].copy_from_slice(&h);
+        m.bus.ram[KERNAL_AT + o..KERNAL_AT + o + h.len()].copy_from_slice(&h);
         m.boot();
-        m.bus.cia1.write(0xDC04, 200);
-        m.bus.cia1.write(0xDC05, 0);
-        m.bus.cia1.write(0xDC0D, 0x81);
-        m.bus.cia1.write(0xDC0E, 0x11);
+        m.bus.write(0xDC04, 200, 0);
+        m.bus.write(0xDC05, 0, 0);
+        m.bus.write(0xDC0D, 0x81, 0);
+        m.bus.write(0xDC0E, 0x11, 0);
         m.run_cycles(1000);
         let n = m.bus.ram[0x0500];
         assert!((3..=6).contains(&n), "about 1000/201 interrupts, got {n}");
@@ -462,15 +625,15 @@ mod tests {
         m.frame();
     }
 
-    // Regression: calling a KERNAL routine that isn't there ran through zeros
+    // Regression: calling a ROM routine that isn't there ran through zeros
     // (BRK) for ever with nothing on the screen.
     #[test]
     fn calling_a_missing_rom_routine_says_so() {
         let mut m = Machine::new();
-        m.launch_prg(&[0x00, 0xC0, 0xA9, 0x41, 0x20, 0xD2, 0xFF, 0x60]).unwrap(); // LDA #'A'; JSR $FFD2; RTS
+        m.launch_prg(&[0x00, 0xC0, 0x20, 0x00, 0xE1, 0x60]).unwrap(); // JSR $E100
         m.frame();
         let why = m.halt_reason().unwrap();
-        assert!(why.contains("ROM") && why.contains("$FFD2"), "{why}");
+        assert!(why.contains("ROM") && why.contains("$E100"), "{why}");
     }
 
     // Regression: RTS at the end of a program returned to whatever was on the stack.
@@ -496,12 +659,12 @@ mod tests {
         assert!(m.press_char('a'));
         assert!(!m.press_char('\u{F001}'));
         let mut transitions = 0;
-        let mut last = m.bus.cia1.keyboard_matrix[1];
-        for _ in 0..6 {
+        let mut last = m.bus.keys[1];
+        for _ in 0..9 {
             m.apply_key_edge();
-            if m.bus.cia1.keyboard_matrix[1] != last {
+            if m.bus.keys[1] != last {
                 transitions += 1;
-                last = m.bus.cia1.keyboard_matrix[1];
+                last = m.bus.keys[1];
             }
         }
         assert_eq!(transitions, 4, "down, up, down, up");
@@ -512,9 +675,11 @@ mod tests {
         let mut m = Machine::new();
         m.press_char('"');
         m.apply_key_edge();
-        assert_eq!(m.bus.cia1.keyboard_matrix[1] & 0x80, 0, "left shift held");
-        m.apply_key_edge();
-        assert_eq!(m.bus.cia1.keyboard_matrix[1] & 0x80, 0x80, "released");
+        assert_eq!(m.bus.keys[1] & 0x80, 0, "left shift held");
+        for _ in 0..3 {
+            m.apply_key_edge();
+        }
+        assert_eq!(m.bus.keys[1] & 0x80, 0x80, "released");
     }
 
     #[test]
@@ -523,5 +688,253 @@ mod tests {
         m.frame();
         assert_eq!(m.frames, 1);
         assert_eq!(m.framebuffer().len(), vic::FB_LEN);
+    }
+
+    /// A program at $C000 on the stand-in ROM.
+    fn run(code: &[u8], frames: u32) -> Machine {
+        let mut m = Machine::new();
+        let mut prg = vec![0x00, 0xC0];
+        prg.extend_from_slice(code);
+        m.launch_prg(&prg).unwrap();
+        for _ in 0..frames {
+            m.frame();
+        }
+        m
+    }
+
+    fn screen(m: &Machine, at: usize, len: usize) -> Vec<u8> { m.bus.ram[0x400 + at..0x400 + at + len].to_vec() }
+
+    #[test]
+    fn the_stand_in_prints_and_reads_keys() {
+        // LDA #$93; JSR $FFD2; LDA #'A'; JSR $FFD2; l: JSR $FFE4; BEQ l; JSR $FFD2; JMP l
+        let mut m = run(
+            &[0xA9, 0x93, 0x20, 0xD2, 0xFF, 0xA9, 0x41, 0x20, 0xD2, 0xFF, 0x20, 0xE4, 0xFF, 0xF0, 0xFB, 0x20, 0xD2, 0xFF, 0x4C, 0x0A, 0xC0],
+            3,
+        );
+        assert_eq!(screen(&m, 0, 3), [1, 32, 32]);
+        for c in "hi 1!".chars() {
+            m.press_char(c);
+        }
+        for _ in 0..60 {
+            m.frame();
+        }
+        assert_eq!(screen(&m, 0, 7), [1, 8, 9, 32, 0x31, 0x21, 32]);
+    }
+
+    #[test]
+    fn a_program_can_hook_the_interrupt_and_go_on_to_the_kernal() {
+        // SEI; LDA #<h; STA $0314; LDA #>h; STA $0315; CLI; JMP *; h: INC $0500; JMP $EA31
+        let code = [0x78, 0xA9, 0x0F, 0x8D, 0x14, 0x03, 0xA9, 0xC0, 0x8D, 0x15, 0x03, 0x58, 0x4C, 0x0C, 0xC0, 0xEE, 0x00, 0x05, 0x4C, 0x31, 0xEA];
+        let mut m = run(&code, 0);
+        m.bus.ram[0x500] = 0;
+        let t = m.bus.ram[0xA2];
+        for _ in 0..50 {
+            m.frame();
+        }
+        assert!((58..=61).contains(&m.bus.ram[0x500]), "60 a second: {}", m.bus.ram[0x500]);
+        assert_eq!(m.bus.ram[0xA2].wrapping_sub(t), m.bus.ram[0x500]);
+        assert_eq!(m.cpu.sp, 0xFD, "the stack is level");
+    }
+
+    fn disk() -> Disk {
+        let mut d = Disk::blank(b"D");
+        d.write(b"ONE", &[0x00, 0x60, 1, 2, 3]).unwrap();
+        d
+    }
+
+    /// Calls SETLFS (device 8, secondary 1), SETNAM and LOAD, keeps the results at $0500.
+    const LOADER: [u8; 45] = [
+        0xA9, 1, 0xA2, 8, 0xA0, 1, 0x20, 0xBA, 0xFF, // SETLFS
+        0xA9, 3, 0xA2, 0x2A, 0xA0, 0xC0, 0x20, 0xBD, 0xFF, // SETNAM
+        0xA9, 0, 0x20, 0xD5, 0xFF, // LOAD
+        0x8D, 0x00, 0x05, 0x8E, 0x01, 0x05, 0x8C, 0x02, 0x05, 0xA9, 0, 0x2A, 0x8D, 0x03, 0x05, // A, X, Y, C
+        0x4C, 0x26, 0xC0, 0xEA, b'O', b'N', b'E',
+    ];
+
+    #[test]
+    fn load_reads_the_disk_with_and_without_roms() {
+        for real in [false, true] {
+            let mut m = if real {
+                // Only the jump table matters here; SETLFS and SETNAM in original code.
+                let mut k = fake_kernal();
+                for (a, c) in [
+                    (0x1FBA, &[0x4C, 0x00, 0xE1][..]), (0x1FBD, &[0x4C, 0x07, 0xE1]), (0x1FD5, &[0x4C, 0x10, 0xE1]), (0x1FD8, &[0x4C, 0x10, 0xE1]),
+                    (0x0100, &[0x85, 0xB8, 0x86, 0xBA, 0x84, 0xB9, 0x60]), (0x0107, &[0x85, 0xB7, 0x86, 0xBB, 0x84, 0xBC, 0x60]),
+                    (0x0110, &[0xA9, 0x99, 0x38, 0x60]), // "our own LOAD": A = $99, carry set
+                ] {
+                    k[a..a + c.len()].copy_from_slice(c);
+                }
+                Machine::with_roms(&RomSet { basic: Some(&[0; 8192]), kernal: Some(&k), chargen: None })
+            } else {
+                Machine::new()
+            };
+            m.disk = Some(disk());
+            let mut prg = vec![0x00, 0xC0];
+            prg.extend_from_slice(&LOADER);
+            m.launch_prg(&prg).unwrap();
+            m.frame();
+            assert_eq!(m.halt_reason(), None);
+            assert_eq!(m.bus.ram[0x6000..0x6003], [1, 2, 3], "real {real}");
+            assert_eq!((m.bus.ram[0x501], m.bus.ram[0x502], m.bus.ram[0x503]), (3, 0x60, 0));
+            // Not there: error 4. No disk: 5, or whatever the ROM does.
+            prg[0x2C] = b'X';
+            m.launch_prg(&prg).unwrap();
+            m.frame();
+            assert_eq!((m.bus.ram[0x500], m.bus.ram[0x503]), (4, 1));
+            m.disk = None;
+            m.launch_prg(&prg).unwrap();
+            m.frame();
+            assert_eq!((m.bus.ram[0x500], m.bus.ram[0x503]), (if real { 0x99 } else { 5 }, 1));
+        }
+    }
+
+    #[test]
+    fn save_writes_the_disk() {
+        let mut m = Machine::new();
+        m.disk = Some(disk());
+        m.boot();
+        m.bus.ram[0x4000..0x4004].copy_from_slice(&[9, 8, 7, 6]);
+        m.bus.ram[0x5000..0x5003].copy_from_slice(b"NEW");
+        m.bus.ram[0xFB..0xFD].copy_from_slice(&[0x00, 0x40]);
+        (m.bus.ram[0xBA], m.bus.ram[0xB7], m.bus.ram[0xBB], m.bus.ram[0xBC]) = (8, 3, 0x00, 0x50);
+        (m.cpu.a, m.cpu.x, m.cpu.y) = (0xFB, 0x04, 0x40);
+        (m.bus.ram[0x1FE], m.bus.ram[0x1FF], m.cpu.sp) = (0xCC, 0xE5, 0xFD);
+        m.cpu.pc = 0xFFD8;
+        m.run_cycles(3000);
+        assert_eq!((m.cpu.pc, m.cpu.p & 1), (rom_stub::IDLE, 0));
+        assert_eq!(m.disk.as_mut().unwrap().find(b"NEW"), Ok(vec![0x00, 0x40, 9, 8, 7, 6]));
+    }
+
+    #[test]
+    fn joystick_goes_to_the_chosen_port_and_the_port_is_guessed() {
+        // l: LDA $DC00; STA $0500; LDA $DC01; STA $0501; JMP l
+        let code = [0xAD, 0x00, 0xDC, 0x8D, 0x00, 0x05, 0xAD, 0x01, 0xDC, 0x8D, 0x01, 0x05, 0x4C, 0x00, 0xC0];
+        let mut m = run(&code, 30);
+        assert_eq!(m.guessed_port(), Some(1));
+        m.port = Some(1);
+        m.push_stick(crate::memory::joy::LEFT);
+        m.frame();
+        assert_eq!(m.bus.ram[0x500] & 0x1F, 0x1B);
+        m.port = Some(0);
+        m.frame();
+        assert_eq!((m.bus.ram[0x500] & 4, m.bus.ram[0x501] & 0x1F), (4, 0x1B));
+    }
+
+    #[test]
+    fn restore_and_cia2_interrupt_even_with_interrupts_off() {
+        // SEI; LDA #<h; STA $0318; LDA #>h; STA $0319; JMP *; h: INC $0500; RTI
+        let code = [0x78, 0xA9, 0x0E, 0x8D, 0x18, 0x03, 0xA9, 0xC0, 0x8D, 0x19, 0x03, 0x4C, 0x0B, 0xC0, 0xEE, 0x00, 0x05, 0x40];
+        let mut m = run(&code, 2);
+        m.bus.ram[0x500] = 0;
+        m.press_restore();
+        for _ in 0..6 {
+            m.frame();
+        }
+        assert_eq!(m.bus.ram[0x500], 1);
+        for (a, v) in [(0xDD04, 0x00), (0xDD05, 0x10), (0xDD0D, 0x81), (0xDD0E, 0x19)] {
+            m.bus.write(a, v, 0); // one shot
+        }
+        for _ in 0..3 {
+            m.frame();
+        }
+        assert_eq!(m.bus.ram[0x500], 2);
+    }
+
+    #[test]
+    fn speed_is_pal() {
+        // Raster interrupt handler counts frames; timer A counts cycles between two of them.
+        assert_eq!(CYCLES_PER_FRAME * 50, 982_800);
+        let mut m = run(&[0xEE, 0x00, 0x05, 0x4C, 0x00, 0xC0], 0); // INC (6), JMP (3)
+        m.bus.write(0xD011, 0x0B, 0); // screen off: no cycles stolen
+        m.frame();
+        m.bus.ram[0x500] = 0;
+        m.bus.write(0xDC0D, 0x7F, 0);
+        m.frame();
+        assert!((19656 / 9 % 256 - 1..=19656 / 9 % 256 + 1).contains(&(m.bus.ram[0x500] as i32)), "{}", m.bus.ram[0x500]);
+    }
+
+    #[test]
+    fn a_saved_state_goes_on_exactly_as_the_original_does() {
+        for b in crate::programs::BUILTINS {
+            let mut m = Machine::new();
+            m.launch_prg(b.prg).unwrap();
+            for i in 0..150 {
+                if i == 100 {
+                    m.press_char(' ');
+                }
+                m.frame();
+            }
+            m.release_all();
+            let saved = m.save_state();
+            assert!(saved.len() < 40_000, "{} {}", b.name, saved.len());
+            let mut other = Machine::new();
+            other.load_state(&saved).unwrap();
+            for _ in 0..100 {
+                m.frame();
+                other.frame();
+            }
+            assert!(m.framebuffer() == other.framebuffer(), "{}", b.name);
+            assert!(m.bus.ram[..] == other.bus.ram[..], "{}", b.name);
+            assert_eq!((m.cpu.pc, m.cpu.clock), (other.cpu.pc, other.cpu.clock));
+        }
+    }
+
+    #[test]
+    fn damaged_states_are_refused_or_harmless() {
+        let mut m = Machine::new();
+        m.launch_prg(crate::programs::BUILTINS[0].prg).unwrap();
+        m.frame();
+        let good = m.save_state();
+        let ram = m.bus.ram.to_vec();
+        assert!(m.load_state(&good[..good.len() / 2]).is_err());
+        assert!(m.load_state(b"").is_err() && m.load_state(b"C64").is_err() && m.load_state(b"C64\x01\x00").is_err());
+        assert!(m.load_state(b"C64\x07\x00aaaa").unwrap_err().contains("another version"));
+        assert!(m.load_state(b"C64\x01\x01aaaa").unwrap_err().contains("BASIC and KERNAL"));
+        assert!(m.bus.ram[..] == ram[..], "unchanged");
+        let mut seed = 7u32;
+        for _ in 0..200 {
+            let mut bad = good.clone();
+            for _ in 0..4 {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                let i = 5 + (seed >> 8) as usize % (bad.len() - 5);
+                bad[i] = (seed >> 3) as u8;
+            }
+            if m.load_state(&bad).is_ok() {
+                m.frame();
+                m.frame();
+            }
+        }
+    }
+
+    /// Random bytes everywhere, chips included: nothing may panic or hang.
+    #[test]
+    fn random_programs_and_files_never_panic() {
+        let mut seed = 0x1234_5678u32;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        let mut m = Machine::new();
+        for round in 0..400 {
+            let len = 3 + rnd() as usize % if round % 8 == 0 { 60_000 } else { 600 };
+            let mut prg: Vec<u8> = (0..len).map(|_| rnd() as u8).collect();
+            if round % 2 == 0 {
+                (prg[0], prg[1]) = (0x00, 0x10); // somewhere sensible
+                // Lots of writes to the chips.
+                for p in prg[2..].chunks_exact_mut(5) {
+                    let r = rnd();
+                    let io = [0xD0, 0xD0, 0xD0, 0xDC, 0xDD, 0xD4][r as usize % 6];
+                    p.copy_from_slice(&[0xA9, (r >> 8) as u8, 0x8D, (r >> 16) as u8 & 0x3F, io]);
+                }
+            }
+            if m.launch_prg(&prg).is_ok() {
+                for i in 0..4 {
+                    m.run_frame(i % 2 == 0);
+                }
+                assert!((0..20_000).contains(&m.cpu.clock), "{}", m.cpu.clock);
+            }
+        }
     }
 }

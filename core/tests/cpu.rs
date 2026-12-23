@@ -13,8 +13,13 @@ const N: u8 = 0x80;
 struct Ram(Vec<u8>);
 
 impl MemAccess for Ram {
-    fn read(&self, a: u16) -> u8 { self.0[a as usize] }
-    fn write(&mut self, a: u16, v: u8) { self.0[a as usize] = v; }
+    fn read(&mut self, a: u16, _: i32) -> u8 { self.0[a as usize] }
+    fn write(&mut self, a: u16, v: u8, _: i32) -> bool {
+        self.0[a as usize] = v;
+        false
+    }
+    fn code(&mut self, pc: u16) -> usize { pc as usize }
+    fn byte(&self, at: usize) -> u8 { self.0[at & 0xFFFF] }
 }
 
 /// Load `code` at $0200 and return a CPU positioned there.
@@ -26,7 +31,7 @@ fn setup(code: &[u8]) -> (Cpu, Ram) {
     ram.0[0xFFFE] = 0x00;
     ram.0[0xFFFF] = 0x30;
     let mut cpu = Cpu::new();
-    cpu.reset(&ram);
+    cpu.reset(&mut ram);
     (cpu, ram)
 }
 
@@ -519,10 +524,10 @@ fn jam_stops_the_cpu_on_the_jam_opcode() {
         cpu.step(&mut ram);
         assert!(cpu.halted, "{op:02X}");
         assert_eq!((cpu.halt_pc, cpu.pc, cpu.last_opcode), (0x0200, 0x0200, op));
-        let before = cpu.cycles;
+        let before = cpu.clock;
         cpu.step(&mut ram);
         assert_eq!(cpu.pc, 0x0200, "stays put");
-        assert_eq!(cpu.cycles, before);
+        assert_eq!(cpu.clock, before);
     }
 }
 
@@ -589,13 +594,10 @@ fn cycle_counts_match_the_published_table() {
     let crossing = |op: u8| {
         let lo = op & 0x1F;
         let read = op & 0xE0 != 0x80;
-        matches!(lo, 0x11 | 0x19 | 0x1D) && read || matches!(op, 0xBC | 0xBE | 0xB3 | 0xBF | 0x1C | 0x3C | 0x5C | 0x7C | 0xDC | 0xFC)
+        matches!(lo, 0x11 | 0x19 | 0x1D) && read || matches!(op, 0xBB | 0xBC | 0xBE | 0xB3 | 0xBF | 0x1C | 0x3C | 0x5C | 0x7C | 0xDC | 0xFC)
     };
     let mut wrong = Vec::new();
     for op in 0..=255u8 {
-        if op == 0xBB {
-            continue; // unstable, only skipped here
-        }
         for cross in [false, true] {
             let (mut cpu, mut ram) = setup(&[op, 0x40, 0x03]);
             if cross {

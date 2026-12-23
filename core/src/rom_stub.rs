@@ -1,76 +1,49 @@
 //! Built-in, original replacements used when the user has not provided
-//! Commodore ROMs: an 8x8 font for the PETSCII screen codes and a tiny
-//! "KERNAL" that clears the screen, says what is missing, then spins. It has no
-//! keyboard scan, no cursor and no BASIC. No Commodore code or data is included.
+//! Commodore ROMs: an 8x8 font for the PETSCII screen codes and an image for
+//! the KERNAL's place that has nothing in it but the interrupt vectors and an
+//! opcode that stops the CPU. `kernal.rs` does the documented routines when the
+//! CPU stops at them. There is no BASIC. No Commodore code or data is included.
 
-/// Entry point the stub's reset vector points to.
-pub const STUB_ENTRY: u16 = 0xFCE2;
+use crate::kernal::STOP;
 
-/// Fills the ROM areas the stub doesn't use: an opcode that stops the CPU, so
-/// a program that calls a missing ROM routine is noticed at once.
-pub const UNUSED: u8 = 0x02;
+/// Where the CPU waits when nothing is running.
+pub const IDLE: u16 = 0xE5CD;
 
-/// Where the start screen's text is, and how many screen lines it fills.
-const TEXT: u16 = 0xE000;
-const LINES: [&str; 12] = [
+/// The start screen.
+pub(crate) const LINES: [&str; 11] = [
     "",
     "        C64 WITHOUT ITS ROMS",
     "",
-    " THE BUILT-IN PROGRAMS RUN AS THEY ARE.",
+    " THE BUILT-IN PROGRAMS RUN AS THEY ARE,",
+    " AND SO DO MOST GAMES IN MACHINE CODE.",
     "",
-    " BASIC AND THE KEYBOARD PROMPT NEED THE",
-    " C64'S OWN ROM FILES. IF YOU HAVE THEM,",
-    " PICK IMPORT ON THE MENU.",
+    " BASIC NEEDS THE C64'S OWN ROM FILES.",
+    " IF YOU HAVE THEM, PICK IMPORT ON THE",
+    " MENU.",
     "",
-    " F4 GOES BACK TO THE MENU.",
-    "",
-    "",
+    " F4 OPENS THE MENU.",
 ];
 
 /// An 8 KB image for $E000-$FFFF.
-/// Also returns the address of its final `JMP *` loop (initialisation is done once the PC is there).
-pub fn stub_kernal() -> (Box<[u8]>, u16) {
-    let mut kernal = vec![UNUSED; 8192];
-    let mut text: Vec<u8> = LINES.iter().flat_map(|l| format!("{l:40}").into_bytes()).map(ascii_to_petscii_screen).collect();
-    text.resize(512, 0x20);
-    kernal[..512].copy_from_slice(&text);
+pub(crate) fn kernal() -> Vec<u8> {
+    let mut k = vec![STOP; 8192];
+    let [lo, hi] = IDLE.to_le_bytes();
+    let o = IDLE as usize - 0xE000;
+    k[o..o + 3].copy_from_slice(&[0x4C, lo, hi]); // JMP to itself
+    k[0x1FFA..].copy_from_slice(&[0x43, 0xFE, 0xE2, 0xFC, 0x48, 0xFF]);
+    k
+}
 
-    let at = |a: u16| [a as u8, (a >> 8) as u8];
-    let [t0, t1] = at(TEXT);
-    #[rustfmt::skip]
-    let code = [
-        0x78,                   // SEI
-        0xD8,                   // CLD
-        0xA2, 0xFF, 0x9A,       // LDX #$FF; TXS
-        0xA9, 0x2F, 0x85, 0x00, // processor port
-        0xA9, 0x37, 0x85, 0x01,
-        0xA9, 0x1B, 0x8D, 0x11, 0xD0, // screen on, text mode
-        0xA9, 0x08, 0x8D, 0x16, 0xD0,
-        0xA9, 0x14, 0x8D, 0x18, 0xD0, // screen $0400, characters $1000
-        0xA9, 0x00, 0x8D, 0x20, 0xD0, // black border and background
-        0x8D, 0x21, 0xD0,
-        0xAA,                   // TAX
-        // loop:
-        0xBD, t0, t1, 0x9D, 0x00, 0x04,     // text on the first 512 cells
-        0xBD, t0, t1 + 1, 0x9D, 0x00, 0x05,
-        0xA9, 0x20, 0x9D, 0x00, 0x06, 0x9D, 0x00, 0x07, // spaces below
-        0xA9, 0x0D,             // light green
-        0x9D, 0x00, 0xD8, 0x9D, 0x00, 0xD9, 0x9D, 0x00, 0xDA, 0x9D, 0x00, 0xDB,
-        0xE8,                   // INX
-        0xD0, 0xDB,             // BNE loop
-    ];
-    let entry = (STUB_ENTRY - 0xE000) as usize;
-    kernal[entry..entry + code.len()].copy_from_slice(&code);
-    // Spin.
-    let idle = STUB_ENTRY + code.len() as u16;
-    let o = entry + code.len();
-    kernal[o] = 0x4C;
-    kernal[o + 1..o + 3].copy_from_slice(&at(idle));
-
-    // Interrupts and BRK do nothing: RTI.
-    kernal[0x1F48] = 0x40;
-    kernal[0x1FFA..].copy_from_slice(&[0x48, 0xFF, STUB_ENTRY as u8, (STUB_ENTRY >> 8) as u8, 0x48, 0xFF]);
-    (kernal.into_boxed_slice(), idle)
+/// Convert a printable PETSCII character to its screen code.
+pub fn petscii_to_screen(c: u8) -> u8 {
+    match c {
+        0..=63 => c,
+        64..=95 => c - 64,
+        96..=127 => c - 32,
+        128..=191 => c.wrapping_sub(64),
+        255 => 94,
+        _ => c - 128,
+    }
 }
 
 /// Convert ASCII byte to PETSCII screen code
@@ -338,6 +311,5 @@ mod tests {
     #[test]
     fn start_screen_lines_fit() {
         assert!(LINES.iter().all(|l| l.len() <= 40));
-        assert!(LINES.len() * 40 <= 512);
     }
 }

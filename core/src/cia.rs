@@ -1,271 +1,338 @@
-//! CIA emulation.
+//! The two CIA 6526 chips: timers, interrupt register, time-of-day clock with
+//! alarm, and ports. Both chips are the same code; the bus wires their ports
+//! (keyboard and joysticks on one, VIC bank and serial lines on the other).
 //!
-//! CIA1: keyboard matrix, timers A and B (including "B counts A underflows"),
-//! a free-running time-of-day clock, and a level-triggered IRQ line that is
-//! cleared by reading the interrupt control register ($DC0D).
-//! CIA2: VIC bank bits only. Its timers and the NMI line are not implemented.
+//! The chip is brought up to date only when somebody looks ([`Cia::sync`]) and
+//! says when it next needs attention ([`Cia::next`]), so an idle timer is free.
+//! Not modelled: the serial shift register (writes are kept, nothing is sent),
+//! counting CNT pulses (no source), and start-up delays of a cycle or two.
 
-use core::cell::Cell;
+/// Never, as a time.
+pub const NEVER: i32 = i32::MAX / 2;
+/// A PAL mains period in cycles (985,248 / 50): what drives the clock.
+const MAINS: i32 = 19_705;
 
-/// PAL: 985,248 cycles/s, so one TOD tenth is about 98,525 cycles.
-const TOD_TENTH_CYCLES: u32 = 98_525;
-
-pub struct Cia1 {
-    /// Port A: keyboard column select (active low)
-    pub port_a: u8,
-    pub ddra: u8,
-    pub ddrb: u8,
-    /// Keyboard matrix: 8 columns, each byte has 8 row bits, 0 = pressed.
-    pub keyboard_matrix: [u8; 8],
-    pub timer_a: u16,
-    pub timer_a_latch: u16,
-    pub timer_b: u16,
-    pub timer_b_latch: u16,
-    pub cra: u8,
-    pub crb: u8,
-    /// Pending interrupt sources (bits 0-4). Cleared by reading $DC0D.
-    icr_data: Cell<u8>,
-    pub icr_mask: u8,
-    /// Time of day, BCD: tenths, seconds, minutes, hours.
-    pub tod: [u8; 4],
-    tod_cycles: u32,
+#[derive(Clone, Default)]
+pub struct Timer {
+    pub count: u16,
+    pub latch: u16,
+    pub ctrl: u8,
+    /// Output on port B in toggle mode.
+    toggle: bool,
 }
 
-fn bcd_inc(v: u8, limit: u8) -> (u8, bool) {
-    let mut n = v;
-    if n & 0x0F == 9 {
-        n = (n & 0xF0) + 0x10;
-    } else {
-        n += 1;
+impl Timer {
+    fn new() -> Self { Timer { count: 0xFFFF, latch: 0xFFFF, ctrl: 0, toggle: false } }
+
+    fn on(&self) -> bool { self.ctrl & 1 != 0 }
+
+    /// Count `n` pulses; returns how many times the timer ran out. A counter at
+    /// v runs out on pulse v+1 and reloads; in one-shot mode it then stops.
+    fn count(&mut self, n: u32) -> u32 {
+        if !self.on() || n == 0 {
+            return 0;
+        }
+        if n <= self.count as u32 {
+            self.count -= n as u16;
+            return 0;
+        }
+        let rest = n - self.count as u32 - 1;
+        let times = if self.ctrl & 8 != 0 {
+            self.count = self.latch;
+            self.ctrl &= !1;
+            1
+        } else {
+            let period = self.latch as u32 + 1;
+            self.count = self.latch - (rest % period) as u16;
+            1 + rest / period
+        };
+        self.toggle ^= times & 1 != 0;
+        times
     }
+
+    fn control(&mut self, val: u8) {
+        if val & 0x10 != 0 {
+            self.count = self.latch;
+        }
+        if val & 1 != 0 && !self.on() {
+            self.toggle = true;
+        }
+        self.ctrl = val & !0x10;
+    }
+
+    fn set_latch(&mut self, high: bool, val: u8) {
+        if high {
+            self.latch = self.latch & 0x00FF | (val as u16) << 8;
+            if !self.on() {
+                self.count = self.latch;
+            }
+        } else {
+            self.latch = self.latch & 0xFF00 | val as u16;
+        }
+    }
+
+    /// What the timer puts on its port B pin, if it does.
+    fn pin(&self) -> Option<bool> { (self.ctrl & 2 != 0).then_some(self.ctrl & 4 != 0 && self.toggle) }
+}
+
+#[derive(Clone)]
+pub struct Cia {
+    /// What was written to the ports, and which bits are outputs.
+    pub pra: u8,
+    pub prb: u8,
+    pub ddra: u8,
+    pub ddrb: u8,
+    pub a: Timer,
+    pub b: Timer,
+    sdr: u8,
+    /// Interrupt sources seen since the register was read, and those let through.
+    icr: u8,
+    pub mask: u8,
+    /// The chip pulls its interrupt line.
+    pub irq: bool,
+    /// Time of day in BCD: tenths, seconds, minutes, hours (bit 7: PM).
+    tod: [u8; 4],
+    alarm: [u8; 4],
+    /// Reading the hours freezes what is read until the tenths are read.
+    tod_latch: Option<[u8; 4]>,
+    /// Writing the hours stops the clock until the tenths are written.
+    tod_stopped: bool,
+    /// Cycles since the last tenth.
+    tod_cycles: i32,
+    /// Time up to which the chip has been brought.
+    pub last: i32,
+    /// When it may next raise an interrupt.
+    pub next: i32,
+}
+
+impl Default for Cia {
+    fn default() -> Self { Self::new() }
+}
+
+/// One up in BCD, back to 0 at `limit`.
+fn bcd_inc(v: u8, limit: u8) -> (u8, bool) {
+    let n = if v & 0x0F >= 9 { (v & 0xF0).wrapping_add(0x10) } else { v + 1 };
     if n >= limit { (0, true) } else { (n, false) }
 }
 
-impl Default for Cia1 {
-    fn default() -> Self { Self::new() }
-}
-
-impl Cia1 {
+impl Cia {
     pub fn new() -> Self {
-        Cia1 {
-            port_a: 0xFF,
-            ddra: 0xFF,
-            ddrb: 0x00,
-            keyboard_matrix: [0xFF; 8],
-            timer_a: 0xFFFF,
-            timer_a_latch: 0xFFFF,
-            timer_b: 0xFFFF,
-            timer_b_latch: 0xFFFF,
-            cra: 0,
-            crb: 0,
-            icr_data: Cell::new(0),
-            icr_mask: 0,
-            tod: [0, 0, 0, 0x01],
+        Cia {
+            pra: 0xFF,
+            prb: 0xFF,
+            ddra: 0,
+            ddrb: 0,
+            a: Timer::new(),
+            b: Timer::new(),
+            sdr: 0,
+            icr: 0,
+            mask: 0,
+            irq: false,
+            tod: [0, 0, 0, 1],
+            alarm: [0; 4],
+            tod_latch: None,
+            tod_stopped: true,
             tod_cycles: 0,
+            last: 0,
+            next: NEVER,
         }
     }
 
-    /// The IRQ line: asserted while any enabled source is pending.
-    pub fn irq_line(&self) -> bool { self.icr_data.get() & self.icr_mask & 0x1F != 0 }
+    /// Port levels as this chip drives them; inputs float high.
+    pub fn out_a(&self) -> u8 { self.pra | !self.ddra }
 
-    pub fn read(&self, addr: u16) -> u8 {
-        match addr & 0x0F {
-            0x00 => self.port_a,
-            0x01 => self.scan_keyboard(),
-            0x02 => self.ddra,
-            0x03 => self.ddrb,
-            0x04 => self.timer_a as u8,
-            0x05 => (self.timer_a >> 8) as u8,
-            0x06 => self.timer_b as u8,
-            0x07 => (self.timer_b >> 8) as u8,
-            0x08..=0x0B => self.tod[(addr & 0x0F) as usize - 8],
-            0x0D => {
-                // Reading returns the pending flags (bit 7 = an enabled source
-                // is pending) and acknowledges them.
-                let data = self.icr_data.get();
-                self.icr_data.set(0);
-                data | if data & self.icr_mask & 0x1F != 0 { 0x80 } else { 0 }
+    pub fn out_b(&self) -> u8 {
+        let mut v = self.prb | !self.ddrb;
+        for (timer, bit) in [(&self.a, 0x40), (&self.b, 0x80)] {
+            if let Some(high) = timer.pin() {
+                v = v & !bit | if high { bit } else { 0 };
             }
-            0x0E => self.cra,
-            0x0F => self.crb,
-            _ => 0xFF,
+        }
+        v
+    }
+
+    /// Registers other than the ports ($0 and $1 are the bus's business).
+    pub fn read(&mut self, reg: u8, now: i32) -> u8 {
+        self.sync(now);
+        match reg & 15 {
+            0 => self.out_a(),
+            1 => self.out_b(),
+            2 => self.ddra,
+            3 => self.ddrb,
+            4 => self.a.count as u8,
+            5 => (self.a.count >> 8) as u8,
+            6 => self.b.count as u8,
+            7 => (self.b.count >> 8) as u8,
+            r @ 8..=11 => {
+                if r == 11 && self.tod_latch.is_none() {
+                    self.tod_latch = Some(self.tod);
+                }
+                let v = self.tod_latch.as_ref().unwrap_or(&self.tod)[r as usize - 8];
+                if r == 8 {
+                    self.tod_latch = None;
+                }
+                v
+            }
+            12 => self.sdr,
+            13 => {
+                // Reading acknowledges: the flags and the line go.
+                let v = self.icr | (self.irq as u8) << 7;
+                self.icr = 0;
+                self.irq = false;
+                v
+            }
+            14 => self.a.ctrl,
+            _ => self.b.ctrl,
         }
     }
 
-    pub fn write(&mut self, addr: u16, val: u8) {
-        match addr & 0x0F {
-            0x00 => self.port_a = val,
-            0x01 => {}
-            0x02 => self.ddra = val,
-            0x03 => self.ddrb = val,
-            0x04 => self.timer_a_latch = (self.timer_a_latch & 0xFF00) | val as u16,
-            0x05 => {
-                self.timer_a_latch = (self.timer_a_latch & 0x00FF) | ((val as u16) << 8);
-                if self.cra & 0x01 == 0 {
-                    self.timer_a = self.timer_a_latch;
-                }
-            }
-            0x06 => self.timer_b_latch = (self.timer_b_latch & 0xFF00) | val as u16,
-            0x07 => {
-                self.timer_b_latch = (self.timer_b_latch & 0x00FF) | ((val as u16) << 8);
-                if self.crb & 0x01 == 0 {
-                    self.timer_b = self.timer_b_latch;
-                }
-            }
-            0x08..=0x0B => {
-                // Writes set the clock (alarm mode, CRB bit 7, is not implemented).
-                if self.crb & 0x80 == 0 {
-                    self.tod[(addr & 0x0F) as usize - 8] = val;
-                }
-            }
-            0x0D => {
-                if val & 0x80 != 0 {
-                    self.icr_mask |= val & 0x1F;
+    pub fn write(&mut self, reg: u8, val: u8, now: i32) {
+        self.sync(now);
+        match reg & 15 {
+            0 => self.pra = val,
+            1 => self.prb = val,
+            2 => self.ddra = val,
+            3 => self.ddrb = val,
+            4 | 5 => self.a.set_latch(reg & 1 != 0, val),
+            6 | 7 => self.b.set_latch(reg & 1 != 0, val),
+            r @ 8..=11 => {
+                let i = r as usize - 8;
+                let val = val & [0x0F, 0x7F, 0x7F, 0x9F][i];
+                if self.b.ctrl & 0x80 != 0 {
+                    self.alarm[i] = val;
                 } else {
-                    self.icr_mask &= !(val & 0x1F);
+                    self.tod[i] = val;
+                    match i {
+                        3 => self.tod_stopped = true,
+                        0 => {
+                            self.tod_stopped = false;
+                            self.tod_cycles = 0;
+                        }
+                        _ => {}
+                    }
                 }
             }
-            0x0E => {
-                if val & 0x10 != 0 {
-                    self.timer_a = self.timer_a_latch;
+            12 => self.sdr = val,
+            13 => {
+                if val & 0x80 != 0 {
+                    self.mask |= val & 0x1F;
+                } else {
+                    self.mask &= !val;
                 }
-                self.cra = val & 0xEF;
+                self.raise(0);
             }
-            0x0F => {
-                if val & 0x10 != 0 {
-                    self.timer_b = self.timer_b_latch;
-                }
-                self.crb = val & 0xEF;
-            }
-            _ => {}
+            14 => self.a.control(val),
+            _ => self.b.control(val),
+        }
+        self.plan();
+    }
+
+    fn raise(&mut self, bits: u8) {
+        self.icr |= bits;
+        if self.icr & self.mask != 0 {
+            self.irq = true;
         }
     }
 
-    fn scan_keyboard(&self) -> u8 {
-        let col_mask = !self.port_a;
-        let mut result = 0xFF;
-        for col in 0..8u8 {
-            if (col_mask & (1 << col)) != 0 {
-                result &= self.keyboard_matrix[col as usize];
-            }
+    /// Bring the chip up to `now`.
+    pub fn sync(&mut self, now: i32) {
+        let n = now - self.last;
+        if n <= 0 {
+            return;
         }
-        result
-    }
-
-    pub fn key_press(&mut self, col: u8, row: u8) {
-        if col < 8 && row < 8 {
-            self.keyboard_matrix[col as usize] &= !(1 << row);
+        self.last = now;
+        let ran_out = if self.a.ctrl & 0x20 == 0 { self.a.count(n as u32) } else { 0 };
+        if ran_out > 0 {
+            self.raise(1);
         }
-    }
-
-    pub fn key_release(&mut self, col: u8, row: u8) {
-        if col < 8 && row < 8 {
-            self.keyboard_matrix[col as usize] |= 1 << row;
-        }
-    }
-
-    pub fn release_all(&mut self) { self.keyboard_matrix = [0xFF; 8]; }
-
-    fn raise(&self, bit: u8) { self.icr_data.set(self.icr_data.get() | bit); }
-
-    /// Advance a timer by `cycles` input pulses. Returns how many times it
-    /// underflowed. A counter at value v underflows on the (v+1)th pulse, then
-    /// reloads from the latch (the remainder carries over); one-shot mode stops.
-    fn run_timer(counter: &mut u16, latch: u16, control: &mut u8, mut pulses: u32) -> u32 {
-        let mut underflows = 0;
-        while pulses > 0 && *control & 0x01 != 0 {
-            if pulses <= *counter as u32 {
-                *counter -= pulses as u16;
-                break;
-            }
-            pulses -= *counter as u32 + 1;
-            underflows += 1;
-            *counter = latch;
-            if *control & 0x08 != 0 {
-                *control &= !0x01; // one-shot
-            }
-        }
-        underflows
-    }
-
-    /// Advance the chip by `cycles`. Returns true if the IRQ line is asserted.
-    pub fn tick(&mut self, cycles: u32) -> bool {
-        let a_under = Self::run_timer(&mut self.timer_a, self.timer_a_latch, &mut self.cra, cycles);
-        if a_under > 0 {
-            self.raise(0x01);
-        }
-        let b_pulses = match (self.crb >> 5) & 3 {
-            0 => cycles,
-            2 | 3 => a_under,
-            _ => 0, // counting CNT pulses: no external input
+        let pulses = match self.b.ctrl >> 5 & 3 {
+            0 => n as u32,
+            1 => 0,
+            _ => ran_out,
         };
-        let b_under = Self::run_timer(&mut self.timer_b, self.timer_b_latch, &mut self.crb, b_pulses);
-        if b_under > 0 {
-            self.raise(0x02);
+        if self.b.count(pulses) > 0 {
+            self.raise(2);
         }
-
-        self.tod_cycles += cycles;
-        while self.tod_cycles >= TOD_TENTH_CYCLES {
-            self.tod_cycles -= TOD_TENTH_CYCLES;
-            self.tod_step();
+        if !self.tod_stopped {
+            self.tod_cycles += n;
+            // The chip counts 5 mains periods a tenth if told it's 50 Hz, else 6.
+            let tenth = MAINS * if self.a.ctrl & 0x80 != 0 { 5 } else { 6 };
+            while self.tod_cycles >= tenth {
+                self.tod_cycles -= tenth;
+                self.tenth();
+            }
         }
-        self.irq_line()
+        self.plan();
     }
 
-    fn tod_step(&mut self) {
-        let (t, c) = bcd_inc(self.tod[0], 0x10);
-        self.tod[0] = t;
-        if !c {
-            return;
+    fn tenth(&mut self) {
+        let t = &mut self.tod;
+        let mut carry;
+        (t[0], carry) = bcd_inc(t[0], 0x10);
+        for i in 1..3 {
+            if carry {
+                (t[i], carry) = bcd_inc(t[i], 0x60);
+            }
         }
-        let (s, c) = bcd_inc(self.tod[1], 0x60);
-        self.tod[1] = s;
-        if !c {
-            return;
+        if carry {
+            let pm = t[3] & 0x80;
+            t[3] = match t[3] & 0x1F {
+                0x11 => 0x12 | pm ^ 0x80,
+                0x12 => 0x01 | pm,
+                h => bcd_inc(h, 0x13).0 | pm,
+            };
         }
-        let (m, c) = bcd_inc(self.tod[2], 0x60);
-        self.tod[2] = m;
-        if !c {
-            return;
-        }
-        // Hours: 1-12 with the PM flag in bit 7.
-        let pm = self.tod[3] & 0x80;
-        let (h, pm) = match self.tod[3] & 0x1F {
-            0x11 => (0x12, pm ^ 0x80),
-            0x12 => (0x01, pm),
-            h => (bcd_inc(h, 0x13).0, pm),
-        };
-        self.tod[3] = h | pm;
-    }
-}
-
-pub struct Cia2 {
-    /// Bits 0-1: VIC bank (inverted)
-    pub port_a: u8,
-    pub ddra: u8,
-}
-
-impl Default for Cia2 {
-    fn default() -> Self { Self::new() }
-}
-
-impl Cia2 {
-    pub fn new() -> Self { Cia2 { port_a: 0x03, ddra: 0x03 } }
-
-    pub fn read(&self, addr: u16) -> u8 {
-        match addr & 0x0F {
-            0x00 => self.port_a,
-            0x02 => self.ddra,
-            _ => 0xFF,
+        if self.tod == self.alarm {
+            self.raise(4);
         }
     }
 
-    pub fn write(&mut self, addr: u16, val: u8) {
-        match addr & 0x0F {
-            0x00 => self.port_a = val,
-            0x02 => self.ddra = val,
-            _ => {}
+    /// Work out when an interrupt can come next.
+    fn plan(&mut self) {
+        let mut next = NEVER as i64;
+        let a = (self.a.on() && self.a.ctrl & 0x20 == 0).then_some(self.a.count as i64 + 1);
+        if self.mask & 1 != 0 {
+            next = next.min(a.unwrap_or(next));
         }
+        if self.mask & 2 != 0 && self.b.on() {
+            let b = match (self.b.ctrl >> 5 & 3, a) {
+                (0, _) => self.b.count as i64 + 1,
+                (2 | 3, Some(a)) => a + self.b.count as i64 * (self.a.latch as i64 + 1),
+                _ => next,
+            };
+            next = next.min(b);
+        }
+        if self.mask & 4 != 0 && !self.tod_stopped {
+            next = next.min((MAINS * 5 - self.tod_cycles).max(1) as i64);
+        }
+        self.next = (self.last as i64 + next).min(NEVER as i64) as i32;
+    }
+
+    /// Take `cycles` off all times.
+    pub fn rebase(&mut self, cycles: i32) {
+        self.last -= cycles;
+        self.plan();
+    }
+
+    pub(crate) fn state(&mut self, s: &mut crate::state::State) {
+        for t in [&mut self.a, &mut self.b] {
+            s.u16(&mut t.count);
+            s.u16(&mut t.latch);
+            s.u8(&mut t.ctrl);
+            s.bool(&mut t.toggle);
+        }
+        for v in [&mut self.pra, &mut self.prb, &mut self.ddra, &mut self.ddrb, &mut self.sdr, &mut self.icr, &mut self.mask] {
+            s.u8(v);
+        }
+        s.bool(&mut self.irq);
+        s.bytes(&mut self.tod);
+        s.bytes(&mut self.alarm);
+        s.bool(&mut self.tod_stopped);
+        s.i32(&mut self.tod_cycles);
+        s.i32(&mut self.last);
+        self.tod_cycles = self.tod_cycles.clamp(0, MAINS * 6);
+        self.tod_latch = None;
+        self.plan();
     }
 }
 
@@ -273,109 +340,167 @@ impl Cia2 {
 mod tests {
     use super::*;
 
-    fn running_a(latch: u16) -> Cia1 {
-        let mut c = Cia1::new();
-        c.write(0xDC04, latch as u8);
-        c.write(0xDC05, (latch >> 8) as u8);
-        c.write(0xDC0D, 0x81); // enable timer A interrupt
-        c.write(0xDC0E, 0x11); // start + force load
+    fn running_a(latch: u16) -> Cia {
+        let mut c = Cia::new();
+        c.write(4, latch as u8, 0);
+        c.write(5, (latch >> 8) as u8, 0);
+        c.write(13, 0x81, 0); // enable timer A interrupt
+        c.write(14, 0x11, 0); // start + force load
         c
     }
 
     #[test]
-    fn timer_underflows_after_latch_plus_one_cycles() {
+    fn timer_runs_out_after_latch_plus_one_cycles_and_says_when() {
         let mut c = running_a(9);
-        assert!(!c.tick(9));
-        assert_eq!(c.timer_a, 0);
-        assert!(c.tick(1), "underflow on the 10th cycle");
-        assert_eq!(c.timer_a, 9, "reloaded");
+        assert_eq!(c.next, 10);
+        c.sync(9);
+        assert_eq!((c.a.count, c.irq), (0, false));
+        c.sync(10);
+        assert_eq!((c.a.count, c.irq, c.next), (9, true, 20));
+        c.sync(24);
+        assert_eq!(c.a.count, 5, "the remainder carries over");
     }
 
     #[test]
-    fn remainder_carries_across_reload() {
-        let mut c = running_a(9);
-        c.tick(10 + 4);
-        assert_eq!(c.timer_a, 5, "14 cycles = one period (10) + 4");
+    fn a_long_gap_counts_every_period() {
+        let mut c = running_a(0);
+        c.sync(1_000_000); // must not take a loop per cycle
+        assert!(c.irq);
+        let mut c = Cia::new();
+        c.write(4, 1, 0);
+        c.write(5, 0, 0);
+        c.write(6, 200, 0);
+        c.write(7, 0, 0);
+        c.write(15, 0x51, 0);
+        c.write(14, 0x11, 0);
+        c.sync(200); // 100 underflows of A
+        assert_eq!(c.b.count, 100);
     }
 
     // Regression for C-15: reading $DC0D acknowledges the interrupt.
     #[test]
     fn icr_read_clears_and_drops_the_line() {
         let mut c = running_a(4);
-        assert!(c.tick(10));
-        assert!(c.irq_line());
-        let v = c.read(0xDC0D);
-        assert_eq!(v & 0x81, 0x81);
-        assert!(!c.irq_line());
-        assert_eq!(c.read(0xDC0D), 0, "second read sees nothing");
+        c.sync(5);
+        assert!(c.irq);
+        c.sync(6);
+        assert!(c.irq, "stays until read");
+        assert_eq!(c.read(13, 7), 0x81);
+        assert!(!c.irq);
+        assert_eq!(c.read(13, 8), 0, "second read sees nothing");
     }
 
     #[test]
-    fn line_stays_asserted_until_read() {
-        let mut c = running_a(4);
-        c.tick(10);
-        // Level-triggered: still asserted on the next tick without a read.
-        assert!(c.tick(1));
+    fn masked_source_is_readable_and_unmasking_raises_the_line() {
+        let mut c = Cia::new();
+        c.write(4, 3, 0);
+        c.write(5, 0, 0);
+        c.write(14, 0x11, 0);
+        c.sync(10);
+        assert!(!c.irq);
+        c.write(13, 0x81, 11);
+        assert!(c.irq, "a source that is already waiting counts");
+        assert_eq!(c.read(13, 11), 0x81);
+        c.write(13, 0x01, 11);
+        assert_eq!(c.mask, 0);
+        c.sync(20);
+        assert_eq!((c.irq, c.read(13, 20)), (false, 1), "flag visible, bit 7 clear");
     }
 
     #[test]
-    fn masked_source_does_not_assert_but_is_readable() {
-        let mut c = Cia1::new();
-        c.write(0xDC04, 3);
-        c.write(0xDC05, 0);
-        c.write(0xDC0E, 0x11);
-        assert!(!c.tick(10));
-        let v = c.read(0xDC0D);
-        assert_eq!(v, 0x01, "flag visible, bit 7 clear");
-    }
-
-    #[test]
-    fn one_shot_stops() {
+    fn one_shot_stops_and_reloads() {
         let mut c = running_a(3);
-        c.write(0xDC0E, 0x19); // start, one-shot, force load
-        c.tick(100);
-        assert_eq!(c.cra & 1, 0, "stopped");
+        c.write(14, 0x19, 0); // start, one-shot, force load
+        c.sync(100);
+        assert_eq!((c.read(14, 100) & 1, c.a.count, c.irq), (0, 3, true));
+        c.read(13, 100);
+        c.sync(200);
+        assert!(!c.irq, "once");
     }
 
     #[test]
-    fn timer_b_counts_timer_a_underflows() {
-        let mut c = Cia1::new();
-        c.write(0xDC04, 1);
-        c.write(0xDC05, 0);
-        c.write(0xDC06, 2);
-        c.write(0xDC07, 0);
-        c.write(0xDC0D, 0x82); // timer B interrupt
-        c.write(0xDC0F, 0x51); // start, count timer A underflows, force load
-        c.write(0xDC0E, 0x11);
+    fn force_load_restarts_the_count() {
+        let mut c = running_a(100);
+        c.sync(50);
+        c.write(14, 0x11, 50);
+        assert_eq!(c.a.count, 100);
+        assert_eq!(c.next, 151);
+        // Without it, a new latch waits for the end of the period.
+        c.write(4, 10, 60);
+        assert_eq!(c.a.count, 90);
+        c.sync(151);
+        assert_eq!(c.a.count, 10);
+    }
+
+    #[test]
+    fn timer_b_counts_timer_a() {
+        let mut c = Cia::new();
+        for (r, v) in [(4, 1), (5, 0), (6, 2), (7, 0), (13, 0x82), (15, 0x51), (14, 0x11)] {
+            c.write(r, v, 0);
+        }
         // A period is 2 cycles. B needs 3 underflows (2+1) = 6 cycles.
-        assert!(!c.tick(4));
-        assert!(c.tick(2));
-        assert_eq!(c.read(0xDC0D) & 0x02, 0x02);
+        assert_eq!(c.next, 6);
+        c.sync(5);
+        assert!(!c.irq);
+        c.sync(6);
+        assert!(c.irq);
+        assert_eq!(c.read(13, 6) & 2, 2);
     }
 
     #[test]
-    fn tod_ticks_and_rolls_over() {
-        let mut c = Cia1::new();
-        c.tick(TOD_TENTH_CYCLES * 10);
-        assert_eq!(c.read(0xDC09), 0x01, "one second");
-        assert_eq!(c.read(0xDC08), 0x00);
-        c.write(0xDC09, 0x59);
-        c.tick(TOD_TENTH_CYCLES * 10);
-        assert_eq!(c.read(0xDC09), 0x00);
-        assert_eq!(c.read(0xDC0A), 0x01, "minute carried");
+    fn timer_output_on_port_b() {
+        let mut c = Cia::new();
+        for (r, v) in [(4, 9), (5, 0), (14, 0x17)] {
+            c.write(r, v, 0); // start, toggle on PB6
+        }
+        assert_eq!(c.read(1, 5) & 0x40, 0x40);
+        assert_eq!(c.read(1, 15) & 0x40, 0);
+        assert_eq!(c.read(1, 25) & 0x40, 0x40);
     }
 
     #[test]
-    fn keyboard_scan_follows_column_select() {
-        let mut c = Cia1::new();
-        c.key_press(1, 2); // A
-        c.write(0xDC00, !(1 << 1)); // select column 1
-        assert_eq!(c.read(0xDC01), !(1 << 2));
-        c.write(0xDC00, !(1 << 3));
-        assert_eq!(c.read(0xDC01), 0xFF);
-        c.write(0xDC00, 0x00); // all columns
-        assert_eq!(c.read(0xDC01), !(1 << 2));
-        c.key_release(1, 2);
-        assert_eq!(c.read(0xDC01), 0xFF);
+    fn time_of_day_runs_latches_stops_and_rolls_over() {
+        let mut c = Cia::new();
+        let second = MAINS * 50;
+        c.write(14, 0x80, 0); // 50 Hz
+        assert_eq!(c.read(8, second), 0, "stopped until the tenths are written");
+        for (r, v) in [(11, 0x11), (10, 0x59), (9, 0x59), (8, 0x00)] {
+            c.write(r, v, second);
+        }
+        c.sync(second + second * 9 / 10);
+        assert_eq!(c.read(11, c.last), 0x11);
+        c.sync(second * 2);
+        assert_eq!([c.read(10, c.last), c.read(9, c.last), c.read(8, c.last)], [0x59, 0x59, 9], "frozen while being read");
+        assert_eq!([3, 2, 1, 0].map(|r| c.read(8 + r, c.last)), [0x92, 0, 0, 0], "noon");
+        c.write(14, 0, c.last); // told the mains is 60 Hz, it runs slow on 50
+        let t = c.last;
+        c.sync(t + second);
+        assert_eq!(c.read(8, c.last), 8);
+    }
+
+    #[test]
+    fn alarm_interrupts() {
+        let mut c = Cia::new();
+        c.write(14, 0x80, 0);
+        c.write(15, 0x80, 0); // the next writes set the alarm
+        for (r, v) in [(11, 1), (10, 0), (9, 0), (8, 3)] {
+            c.write(r, v, 0);
+        }
+        c.write(15, 0, 0);
+        for (r, v) in [(11, 1), (10, 0), (9, 0), (8, 0), (13, 0x84)] {
+            c.write(r, v, 0);
+        }
+        c.sync(MAINS * 5 * 2);
+        assert!(!c.irq && c.next <= MAINS * 15);
+        c.sync(MAINS * 5 * 3);
+        assert!(c.irq);
+    }
+
+    #[test]
+    fn rebasing_changes_nothing() {
+        let mut c = running_a(30_000);
+        c.sync(19_656);
+        c.rebase(19_656);
+        assert_eq!((c.last, c.next), (0, 30_001 - 19_656));
     }
 }

@@ -56,6 +56,12 @@ mod tests {
         m
     }
 
+    fn wait(m: &mut Machine, frames: u32) {
+        for _ in 0..frames {
+            m.frame();
+        }
+    }
+
     /// Screen row as text (codes 1-26 are letters).
     fn row(m: &Machine, y: usize) -> String {
         (0..40)
@@ -72,18 +78,12 @@ mod tests {
     fn every_program_draws_and_keeps_going() {
         for b in BUILTINS {
             let mut m = start(b.name);
-            for _ in 0..200 {
-                m.frame();
-            }
+            wait(&mut m, 500);
             m.press_char(' ');
-            for _ in 0..60 {
-                m.frame();
-            }
+            wait(&mut m, 150);
             let before = m.framebuffer().to_vec();
             assert!(lit(&m) > 1500, "{}", b.name);
-            for _ in 0..20 {
-                m.frame();
-            }
+            wait(&mut m, 50);
             assert!(before != m.framebuffer(), "{} moves", b.name);
             assert_eq!(m.halt_reason(), None, "{}", b.name);
         }
@@ -92,15 +92,11 @@ mod tests {
     #[test]
     fn maze_key_swaps_the_tiles() {
         let mut m = start("Maze");
-        for _ in 0..40 {
-            m.frame();
-        }
+        wait(&mut m, 100);
         let last = |m: &Machine| m.bus.ram[0x0400..0x07E8].iter().filter(|&&c| c < 2).count();
         assert_eq!(last(&m), 0, "starts with curves (tiles 2 and 3)");
         m.press_char(' ');
-        for _ in 0..40 {
-            m.frame();
-        }
+        wait(&mut m, 100);
         assert!(last(&m) > 20);
     }
 
@@ -117,16 +113,12 @@ mod tests {
     #[test]
     fn snake_waits_then_plays_scores_dies_and_keeps_the_best() {
         let mut m = start("Snake");
-        for _ in 0..40 {
-            m.frame();
-        }
+        wait(&mut m, 100);
         assert!(row(&m, 11).contains("EAT. GROW. REPEAT."), "{}", row(&m, 11));
         assert!(row(&m, 13).contains("PRESS ANY KEY"));
         let head = find(&m, HEAD);
         assert_eq!(head, Some((10, 13)));
-        for _ in 0..40 {
-            m.frame();
-        }
+        wait(&mut m, 100);
         assert_eq!(find(&m, HEAD), head, "doesn't move until a key is pressed");
         m.press_char(' ');
         // Chase the food until ten are eaten, with whole runs of keys as a person would.
@@ -134,7 +126,7 @@ mod tests {
         while m.bus.ram[0x1B] < 5 && m.bus.ram[0x1C] == 0 {
             m.frame();
             guard += 1;
-            assert!(guard < 6000, "plays well enough: {}", row(&m, 0));
+            assert!(guard < 15000, "plays well enough: {}", row(&m, 0));
             let (Some((hx, hy)), Some((fx, fy))) = (find(&m, HEAD), find(&m, FOOD)) else { continue };
             if (hx, hy) == last {
                 continue;
@@ -147,21 +139,15 @@ mod tests {
                 m.press_char(*k);
             }
         }
-        for _ in 0..4 {
-            m.frame();
-        }
+        wait(&mut m, 10);
         let shown = row(&m, 0);
         assert!(shown.contains("SCORE 050"), "{shown}");
-        for _ in 0..600 {
-            m.frame(); // hands off: into the wall
-        }
+        wait(&mut m, 1500); // hands off: into the wall
         assert!(row(&m, 11).contains("A NEW BEST"), "{}", row(&m, 11));
         let best = [m.peek(0x02A8), m.peek(0x02A9)];
         assert!(best[0] >= 5 && valid_best(best));
         m.press_char(' ');
-        for _ in 0..400 {
-            m.frame();
-        }
+        wait(&mut m, 1000);
         assert!(row(&m, 11).contains("GAME OVER"), "{}", row(&m, 11));
         assert_eq!([m.peek(0x02A8), m.peek(0x02A9)], best);
         assert!(row(&m, 0).contains(&format!("BEST  0{}0", best[0])), "{}", row(&m, 0));
@@ -172,14 +158,12 @@ mod tests {
     #[test]
     fn snake_never_outgrows_its_list_and_a_hundred_apples_win() {
         let mut m = start("Snake");
-        for _ in 0..40 {
-            m.frame();
-        }
+        wait(&mut m, 100);
         m.press_char(' ');
         m.bus.ram[0x17] = 255; // grow by this much
         // Round and round a 36x20 rectangle, long enough to use up the growth.
         let (mut longest, mut last) = (0, (0, 0));
-        for _ in 0..2500 {
+        for _ in 0..6250 {
             m.frame();
             m.bus.ram[0x17] = 200;
             let Some((x, y)) = find(&m, HEAD) else { continue };
@@ -205,20 +189,14 @@ mod tests {
         assert!((200..=252).contains(&longest), "{longest}");
 
         let mut m = start("Snake");
-        for _ in 0..40 {
-            m.frame();
-        }
+        wait(&mut m, 100);
         m.press_char(' ');
-        for _ in 0..4 {
-            m.frame();
-        }
+        wait(&mut m, 10);
         m.bus.ram[0x1B] = 9; // 99 apples eaten, and the next one straight ahead
         m.bus.ram[0x1C] = 9;
         let (x, y) = find(&m, HEAD).unwrap();
         m.bus.ram[0x0400 + (y * 40 + x + 2) as usize] = FOOD;
-        for _ in 0..60 {
-            m.frame();
-        }
+        wait(&mut m, 150);
         assert!(row(&m, 11).contains("A PERFECT 1000"), "{}", row(&m, 11));
         assert!(row(&m, 0).contains("SCORE1000"), "{}", row(&m, 0));
         assert!(valid_best([m.peek(0x02A8), m.peek(0x02A9)]));

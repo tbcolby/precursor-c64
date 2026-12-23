@@ -1,21 +1,30 @@
 //! C64 emulation core: no Xous dependencies, host-tested.
 //!
-//! * [`cpu`]: 6502 with the stable undocumented opcodes and NMOS decimal mode
-//! * [`cia`], [`vic`], [`memory`]: the chips and the bus (heap allocated)
-//! * [`keyboard`]: key matrix mapping and a press/release queue
-//! * [`machine`]: frame loop, boot, PRG launch
-//! * [`prg`]: .PRG parsing and the TCP import format
+//! * [`cpu`]: 6502 with the undocumented opcodes and NMOS decimal mode
+//! * [`vic`], [`cia`], [`sid`], [`memory`]: the chips and the bus
+//! * [`tones`]: sixteen colours into one bit
+//! * [`keyboard`], [`joystick`]: a C64's inputs from a keyboard without releases
+//! * [`machine`]: frame loop, boot, PRG launch, saved states
+//! * [`disk`], [`prg`]: .d64 and .t64 images, .prg parsing and the TCP import format
 //! * [`programs`]: the built-in programs
-//! * [`rom_stub`]: original stand-in font and tiny KERNAL (no Commodore ROMs inside)
+//! * [`rom_stub`], [`kernal`]: original stand-ins for the font and the KERNAL
+//!   (no Commodore ROMs inside)
 
 pub mod cia;
 pub mod cpu;
+pub mod disk;
+pub mod joystick;
+pub mod kernal;
 pub mod keyboard;
+pub mod lz;
 pub mod machine;
 pub mod memory;
 pub mod prg;
 pub mod programs;
 pub mod rom_stub;
+pub mod sid;
+pub mod state;
+pub mod tones;
 pub mod vic;
 
 pub use machine::{Machine, RomSet};

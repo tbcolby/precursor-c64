@@ -1,6 +1,6 @@
 //! Precursor key -> C64 keyboard matrix, and a queue that gives each press a
 //! full hold and release so repeated letters ("LL", "00") are not merged.
-//! A press takes two frames (100 ms), as fast as the Precursor repeats a held key.
+//! A press takes five frames (100 ms); the Precursor repeats a held key every 50 ms.
 //!
 //! Matrix (column = CIA1 port A bit, row = port B bit), from the C64 wiki:
 //!
@@ -29,8 +29,6 @@ const fn mp(col: u8, row: u8) -> MatrixPos { MatrixPos { col, row } }
 /// C64 left shift key matrix position
 pub const LSHIFT: MatrixPos = mp(1, 7);
 
-/// Keys for the C64 function keys. Precursor F1-F3 map to C64 F1, F3, F5;
-/// F4 leaves the emulator. C64 F2/F4/F6/F8 are shift+F1/F3/F5/F7.
 pub const RUN_STOP_CHAR: char = '`';
 
 /// A key press as the emulator sees it: the matrix position plus whether
@@ -123,20 +121,34 @@ pub fn map_key(ch: char) -> Option<Stroke> {
     Some(Stroke { pos, shift })
 }
 
-/// C64 function key for Precursor F1..F3 (U+0011..U+0013). F4 is the exit key.
-pub fn map_function_key(n: u8) -> Option<Stroke> {
-    match n {
-        1 => Some(Stroke { pos: mp(0, 4), shift: false }), // F1
-        2 => Some(Stroke { pos: mp(0, 5), shift: false }), // F3
-        3 => Some(Stroke { pos: mp(0, 6), shift: false }), // F5
-        _ => None,
-    }
+/// The C64's function keys, 1 to 8. The even ones are shifted.
+pub fn function_key(n: u8) -> Option<Stroke> {
+    let row = match n {
+        1 | 2 => 4,
+        3 | 4 => 5,
+        5 | 6 => 6,
+        7 | 8 => 3,
+        _ => return None,
+    };
+    Some(Stroke { pos: mp(0, row), shift: n % 2 == 0 })
 }
 
-/// Frames a key stays down. It is then up for at least one frame.
-/// At 50,000 cycles per frame (about 2.5 PAL jiffies) one frame is enough for
-/// the KERNAL's 50 Hz scan to see each state.
-pub const HOLD_FRAMES: u8 = 1;
+/// Keys that the Precursor's keyboard has no character for.
+pub const EXTRA_KEYS: [(&str, Stroke); 8] = [
+    ("RUN/STOP", Stroke { pos: mp(7, 7), shift: false }),
+    ("SPACE", Stroke { pos: mp(7, 4), shift: false }),
+    ("RETURN", Stroke { pos: mp(0, 1), shift: false }),
+    ("C= (Commodore)", Stroke { pos: mp(7, 5), shift: false }),
+    ("CTRL", Stroke { pos: mp(7, 2), shift: false }),
+    ("HOME", Stroke { pos: mp(6, 3), shift: false }),
+    ("CLR (shift HOME)", Stroke { pos: mp(6, 3), shift: true }),
+    ("left arrow (top left key)", Stroke { pos: mp(7, 1), shift: false }),
+];
+
+/// Frames a key stays down, then stays up before the next. Three are enough for
+/// the KERNAL's scan, and for games that look less often than every frame.
+pub const HOLD_FRAMES: u8 = 3;
+const GAP_FRAMES: u8 = 2;
 const MAX_QUEUED: usize = 32;
 
 #[derive(Default)]
@@ -144,6 +156,8 @@ pub struct KeyQueue {
     queue: VecDeque<Stroke>,
     /// Currently pressed stroke and frames left to hold it.
     down: Option<(Stroke, u8)>,
+    /// Frames until the next one may go down.
+    gap: u8,
 }
 
 /// What the matrix should do after a frame tick.
@@ -170,6 +184,7 @@ impl KeyQueue {
     pub fn clear(&mut self) {
         self.queue.clear();
         self.down = None;
+        self.gap = 0;
     }
 
     pub fn is_idle(&self) -> bool { self.queue.is_empty() && self.down.is_none() }
@@ -179,9 +194,14 @@ impl KeyQueue {
         if let Some((s, left)) = self.down {
             if left <= 1 {
                 self.down = None;
+                self.gap = GAP_FRAMES - 1;
                 return Edge::Release(s);
             }
             self.down = Some((s, left - 1));
+            return Edge::None;
+        }
+        if self.gap > 0 {
+            self.gap -= 1;
             return Edge::None;
         }
         if let Some(s) = self.queue.pop_front() {
@@ -221,13 +241,13 @@ mod tests {
         assert_eq!(map_key('\u{2192}'), Some(Stroke { pos: mp(0, 2), shift: false }));
     }
 
-    // Regression for C-20: Xous delivers F1..F3 as U+0011.. (via the shell's
-    // Key::F); unmapped codes and the old PUA values are not keys.
+    // Regression for C-20: unmapped codes and the old PUA values are not keys.
     #[test]
     fn function_keys_and_dead_codes() {
-        assert_eq!(map_function_key(1).unwrap().pos, mp(0, 4));
-        assert_eq!(map_function_key(3).unwrap().pos, mp(0, 6));
-        assert!(map_function_key(4).is_none());
+        assert_eq!(function_key(1), Some(Stroke { pos: mp(0, 4), shift: false }));
+        assert_eq!(function_key(6), Some(Stroke { pos: mp(0, 6), shift: true }));
+        assert_eq!(function_key(7).unwrap().pos, mp(0, 3));
+        assert!(function_key(0).is_none() && function_key(9).is_none());
         assert!(map_key('\u{F001}').is_none());
         assert!(map_key('\u{001B}').is_none());
         assert_eq!(map_key(RUN_STOP_CHAR).unwrap().pos, mp(7, 7));
@@ -256,7 +276,7 @@ mod tests {
         q.push(l);
         q.push(l);
         let mut edges = Vec::new();
-        for _ in 0..8 {
+        for _ in 0..12 {
             edges.push(q.tick());
         }
         let presses = edges.iter().filter(|e| matches!(e, Edge::Press(_))).count();
@@ -276,12 +296,12 @@ mod tests {
         let a = map_key('a').unwrap();
         let mut q = KeyQueue::default();
         for _ in 0..50 {
-            q.push(a); // one repeat every two frames
+            q.push(a); // one repeat every two and a half frames
             q.tick();
             q.tick();
         }
         let left = (0..100).filter(|_| matches!(q.tick(), Edge::Press(_))).count();
-        assert!(left <= 1, "{left} presses after letting go");
+        assert!(left <= 2, "{left} presses after letting go");
         // Even at a third of the speed.
         for _ in 0..50 {
             q.push(a);
@@ -299,7 +319,7 @@ mod tests {
         for c in "load".chars() {
             q.push(map_key(c).unwrap());
         }
-        let presses = (0..20).filter(|_| matches!(q.tick(), Edge::Press(_))).count();
+        let presses = (0..40).filter(|_| matches!(q.tick(), Edge::Press(_))).count();
         assert_eq!(presses, 4);
     }
 

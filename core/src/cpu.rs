@@ -1,61 +1,112 @@
-//! MOS 6502 CPU: all 151 legal opcodes, the stable undocumented ones
-//! (LAX, SAX, DCP, ISC, SLO, RLA, SRE, RRA, ANC, ALR, ARR, SBX, SBC #) and
-//! correct-length NOPs. JAM opcodes halt the CPU. NMOS decimal mode.
+//! MOS 6502/6510 CPU: all 151 legal opcodes with NMOS decimal mode, and the
+//! undocumented ones programs use. JAM opcodes halt the CPU.
 //!
-//! Reference: http://www.6502.org/tutorials/6502opcodes.html
+//! [`Cpu::run`] executes until a given time with the registers held in locals,
+//! which is what makes it fast: on the device every load and store counts.
+//! Time is a cycle count (`clock`) that the caller may rebase between runs.
 //!
-//! Not modelled: the dummy reads/writes of read-modify-write instructions, and
-//! the unstable undocumented opcodes (they are skipped with the right length).
+//! Modelled: page-cross and branch penalties, the double write of
+//! read-modify-write instructions on I/O (programs acknowledge interrupts with
+//! `ASL $D019`), and the one-instruction delay after `CLI` and `PLP`.
+//! Not modelled: the other dummy reads. The unstable opcodes (ANE, LXA, SHA,
+//! SHX, SHY, TAS, LAS) use the usual formulas with the constant $EE.
 
-/// Processor status flags
-const FLAG_C: u8 = 0x01; // Carry
-const FLAG_Z: u8 = 0x02; // Zero
-const FLAG_I: u8 = 0x04; // Interrupt disable
-const FLAG_D: u8 = 0x08; // Decimal mode
-const FLAG_B: u8 = 0x10; // Break (not a real flag, only pushed)
-const FLAG_U: u8 = 0x20; // Unused (always 1)
-const FLAG_V: u8 = 0x40; // Overflow
-const FLAG_N: u8 = 0x80; // Negative
+const FLAG_C: u32 = 0x01;
+const FLAG_Z: u32 = 0x02;
+const FLAG_I: u32 = 0x04;
+const FLAG_D: u32 = 0x08;
+const FLAG_B: u32 = 0x10;
+const FLAG_U: u32 = 0x20;
+const FLAG_V: u32 = 0x40;
+const FLAG_N: u32 = 0x80;
 
-/// Addressing modes
-#[derive(Clone, Copy)]
-#[allow(dead_code)]
-enum AddrMode {
-    Imp,    // Implied / Accumulator
-    Imm,    // Immediate #$nn
-    Zp,     // Zero Page $nn
-    ZpX,    // Zero Page,X $nn,X
-    ZpY,    // Zero Page,Y $nn,Y
-    Abs,    // Absolute $nnnn
-    AbsX,   // Absolute,X $nnnn,X
-    AbsY,   // Absolute,Y $nnnn,Y
-    Ind,    // Indirect ($nnnn) — JMP only
-    IndX,   // (Indirect,X) ($nn,X)
-    IndY,   // (Indirect),Y ($nn),Y
-    Rel,    // Relative (branches)
+/// Cycles per opcode, without page crossings or taken branches.
+#[rustfmt::skip]
+static CYCLES: [u8; 256] = [
+    7,6,2,8,3,3,5,5,3,2,2,2,4,4,6,6, 2,5,2,8,4,4,6,6,2,4,2,7,4,4,7,7,
+    6,6,2,8,3,3,5,5,4,2,2,2,4,4,6,6, 2,5,2,8,4,4,6,6,2,4,2,7,4,4,7,7,
+    6,6,2,8,3,3,5,5,3,2,2,2,3,4,6,6, 2,5,2,8,4,4,6,6,2,4,2,7,4,4,7,7,
+    6,6,2,8,3,3,5,5,4,2,2,2,5,4,6,6, 2,5,2,8,4,4,6,6,2,4,2,7,4,4,7,7,
+    2,6,2,6,3,3,3,3,2,2,2,2,4,4,4,4, 2,6,2,6,4,4,4,4,2,5,2,5,5,5,5,5,
+    2,6,2,6,3,3,3,3,2,2,2,2,4,4,4,4, 2,5,2,5,4,4,4,4,2,4,2,4,4,4,4,4,
+    2,6,2,8,3,3,5,5,2,2,2,2,4,4,6,6, 2,5,2,8,4,4,6,6,2,4,2,7,4,4,7,7,
+    2,6,2,8,3,3,5,5,2,2,2,2,4,4,6,6, 2,5,2,8,4,4,6,6,2,4,2,7,4,4,7,7,
+];
+
+/// What the CPU is wired to.
+pub trait MemAccess {
+    /// `now` is the time of the access, for chips whose registers depend on it.
+    fn read(&mut self, addr: u16, now: i32) -> u8;
+    /// Returns true if the write reached a chip, so [`MemAccess::limit`] may have changed.
+    fn write(&mut self, addr: u16, val: u8, now: i32) -> bool;
+    /// The first of a read-modify-write instruction's two writes; matters for chips only.
+    fn write_back(&mut self, _addr: u16, _old: u8, _now: i32) {}
+    /// Where the instruction at `pc` is: pass this, +1 and +2 to [`MemAccess::byte`].
+    fn code(&mut self, pc: u16) -> usize;
+    fn byte(&self, at: usize) -> u8;
+    /// Zero page and stack ($0000-$01FF).
+    fn low(&mut self, addr: u16) -> u8 { self.read(addr, 0) }
+    fn set_low(&mut self, addr: u16, val: u8) { self.write(addr, val, 0); }
+    /// The latest time `run` may go on to, after a chip was written to.
+    fn limit(&self) -> i32 { i32::MAX }
+    /// Is the interrupt line pulled?
+    fn irq_line(&self) -> bool { false }
 }
 
 pub struct Cpu {
-    pub a: u8,      // Accumulator
-    pub x: u8,      // Index X
-    pub y: u8,      // Index Y
-    pub sp: u8,     // Stack pointer
-    pub pc: u16,    // Program counter
-    pub p: u8,      // Processor status
-    pub cycles: u64, // Total cycles executed
-    /// Set by a JAM opcode (or by the shell); `step` then does nothing.
+    pub a: u8,
+    pub x: u8,
+    pub y: u8,
+    pub sp: u8,
+    pub pc: u16,
+    pub p: u8,
+    /// Time in cycles. The machine takes a frame's worth off once per frame.
+    pub clock: i32,
+    /// Set by a JAM opcode (or by the shell); `run` then does nothing.
     pub halted: bool,
     /// Last executed opcode (shown when halted).
     pub last_opcode: u8,
     /// Address of the instruction that halted the CPU.
     pub halt_pc: u16,
-    /// An indexed read crossed a page during this instruction (+1 cycle).
-    crossed: bool,
-    extra_cycles: u32,
+    /// `CLI` or `PLP` let a waiting interrupt in after one more instruction,
+    /// even if that one is `SEI`.
+    pub irq_due: bool,
 }
 
 impl Default for Cpu {
     fn default() -> Self { Self::new() }
+}
+
+/// ADC: (result, carry, overflow, nz).
+#[inline(never)]
+fn adc_decimal(a: u32, v: u32, c: u32) -> (u32, u32, u32, u32) {
+    // NMOS decimal mode (6502.org "Decimal Mode" appendix A): Z comes from the
+    // binary sum, N and V from the intermediate result.
+    let mut lo = (a & 0x0F) + (v & 0x0F) + c;
+    if lo >= 0x0A {
+        lo = ((lo + 0x06) & 0x0F) + 0x10;
+    }
+    let mut t = (a & 0xF0) + (v & 0xF0) + lo;
+    let nz = ((a + v + c) & 0xFF != 0) as u32 | (t & 0x80) << 1;
+    let ov = !(a ^ v) & (a ^ t) & 0x80;
+    if t >= 0xA0 {
+        t += 0x60;
+    }
+    (t & 0xFF, (t > 0xFF) as u32, ov, nz)
+}
+
+#[inline(never)]
+fn sbc_decimal(a: u32, v: u32, c: u32) -> u32 {
+    let (a, v, borrow) = (a as i32, v as i32, 1 - c as i32);
+    let mut lo = (a & 0x0F) - (v & 0x0F) - borrow;
+    if lo < 0 {
+        lo = ((lo - 0x06) & 0x0F) - 0x10;
+    }
+    let mut t = (a & 0xF0) - (v & 0xF0) + lo;
+    if t < 0 {
+        t -= 0x60;
+    }
+    t as u32 & 0xFF
 }
 
 impl Cpu {
@@ -66,764 +117,336 @@ impl Cpu {
             y: 0,
             sp: 0xFD,
             pc: 0,
-            p: FLAG_U | FLAG_I,
-            cycles: 0,
+            p: (FLAG_U | FLAG_I) as u8,
+            clock: 0,
             halted: false,
             last_opcode: 0,
             halt_pc: 0,
-            crossed: false,
-            extra_cycles: 0,
+            irq_due: false,
         }
     }
 
-    pub fn reset(&mut self, mem: &dyn MemAccess) {
-        self.a = 0;
-        self.x = 0;
-        self.y = 0;
-        self.sp = 0xFD;
-        self.p = FLAG_U | FLAG_I;
-        // Read reset vector
-        let lo = mem.read(0xFFFC) as u16;
-        let hi = mem.read(0xFFFD) as u16;
-        self.pc = (hi << 8) | lo;
-        self.cycles = 0;
-        self.halted = false;
+    pub fn reset<M: MemAccess>(&mut self, mem: &mut M) {
+        *self = Cpu { clock: self.clock, ..Cpu::new() };
+        self.pc = self.vector(mem, 0xFFFC);
     }
 
-    /// Execute one instruction, return cycles consumed
-    pub fn step(&mut self, mem: &mut dyn MemAccess) -> u32 {
+    /// Execute one instruction, return the cycles it took.
+    pub fn step<M: MemAccess>(&mut self, mem: &mut M) -> u32 {
         if self.halted {
             return 1;
         }
-        self.crossed = false;
-        self.extra_cycles = 0;
-        let start = self.pc;
-        let opcode = self.fetch(mem);
-        self.last_opcode = opcode;
-        let c = self.execute(opcode, mem);
+        let start = self.clock;
+        self.run(mem, start + 1);
+        (self.clock - start) as u32
+    }
+
+    fn vector<M: MemAccess>(&mut self, mem: &mut M, at: u16) -> u16 {
+        let lo = mem.read(at, self.clock) as u16;
+        lo | (mem.read(at + 1, self.clock) as u16) << 8
+    }
+
+    fn interrupt<M: MemAccess>(&mut self, mem: &mut M, vector: u16) {
+        let p = (self.p | FLAG_U as u8) & !(FLAG_B as u8);
+        for b in [(self.pc >> 8) as u8, self.pc as u8, p] {
+            mem.set_low(0x0100 | self.sp as u16, b);
+            self.sp = self.sp.wrapping_sub(1);
+        }
+        self.p |= FLAG_I as u8;
+        self.irq_due = false;
+        self.pc = self.vector(mem, vector);
+        self.clock += 7;
+    }
+
+    pub fn nmi<M: MemAccess>(&mut self, mem: &mut M) { self.interrupt(mem, 0xFFFA); }
+
+    /// Take a maskable interrupt, unless they are masked.
+    pub fn irq<M: MemAccess>(&mut self, mem: &mut M) {
+        if self.p & FLAG_I as u8 == 0 || self.irq_due {
+            self.interrupt(mem, 0xFFFE);
+        }
+    }
+
+    /// Execute instructions until `limit` (or the bus's own limit after a chip
+    /// was written to). Always at least one, unless the time has already come.
+    pub fn run<M: MemAccess>(&mut self, mem: &mut M, mut limit: i32) {
         if self.halted {
-            self.halt_pc = start;
-            self.pc = start; // stay on the JAM
+            return;
         }
-        c + self.extra_cycles
-    }
+        let (mut a, mut x, mut y, mut sp) = (self.a as u32, self.x as u32, self.y as u32, self.sp as u32);
+        let mut pc = self.pc as u32;
+        let mut clk = self.clock;
+        // Flags: carry 0 or 1; overflow zero or not; `nz` is zero in its low
+        // byte for Z and has bit 7 or 8 set for N; `rest` holds I and D.
+        let p = self.p as u32;
+        let mut c = p & FLAG_C;
+        let mut v = p & FLAG_V;
+        let mut nz = (p & FLAG_Z ^ FLAG_Z) | (p & FLAG_N) << 1;
+        let mut rest = p & (FLAG_I | FLAG_D);
+        let mut at: usize;
+        let mut op: u32 = self.last_opcode as u32;
 
-    fn fetch(&mut self, mem: &dyn MemAccess) -> u8 {
-        let val = mem.read(self.pc);
-        self.pc = self.pc.wrapping_add(1);
-        val
-    }
+        macro_rules! op8 { () => {{ pc += 2; mem.byte(at + 1) as u32 }}; }
+        macro_rules! op16 { () => {{ pc += 3; mem.byte(at + 1) as u32 | (mem.byte(at + 2) as u32) << 8 }}; }
+        macro_rules! arg16 { () => { mem.byte(at + 1) as u32 | (mem.byte(at + 2) as u32) << 8 }; }
+        macro_rules! low16 { ($z:expr) => {{ let z = $z; mem.low(z as u16) as u32 | (mem.low((z + 1 & 0xFF) as u16) as u32) << 8 }}; }
+        // Effective addresses. The `r` forms add the cycle for crossing a page.
+        macro_rules! cross { ($base:expr, $i:expr) => {{ let b = $base; let e = b + $i; clk += ((b ^ e) >> 8 & 1) as i32; e & 0xFFFF }}; }
+        macro_rules! zpx { () => { op8!() + x & 0xFF }; }
+        macro_rules! zpy { () => { op8!() + y & 0xFF }; }
+        macro_rules! abx { () => { op16!() + x & 0xFFFF }; }
+        macro_rules! aby { () => { op16!() + y & 0xFFFF }; }
+        macro_rules! abxr { () => { cross!(op16!(), x) }; }
+        macro_rules! abyr { () => { cross!(op16!(), y) }; }
+        macro_rules! izx { () => {{ let z = op8!() + x & 0xFF; low16!(z) }}; }
+        macro_rules! izy { () => {{ let z = op8!(); low16!(z) + y & 0xFFFF }}; }
+        macro_rules! izyr { () => {{ let z = op8!(); cross!(low16!(z), y) }}; }
+        macro_rules! zp { ($e:expr) => {{ let e = $e; mem.low(e as u16) as u32 }}; }
+        macro_rules! rd { ($e:expr) => {{ let e = $e; mem.read(e as u16, clk - 1) as u32 }}; }
+        macro_rules! szp { ($e:expr, $v:expr) => {{ let e = $e; mem.set_low(e as u16, $v as u8) }}; }
+        macro_rules! wr { ($e:expr, $v:expr) => {{ let e = $e; if mem.write(e as u16, $v as u8, clk - 1) { limit = mem.limit(); } }}; }
+        macro_rules! push { ($v:expr) => {{ mem.set_low((0x100 | sp) as u16, $v as u8); sp = sp.wrapping_sub(1) & 0xFF; }}; }
+        macro_rules! pull { () => {{ sp = sp + 1 & 0xFF; mem.low((0x100 | sp) as u16) as u32 }}; }
+        macro_rules! flags { () => { c | v & FLAG_V | rest | FLAG_U | ((nz & 0xFF == 0) as u32) << 1 | if nz & 0x180 != 0 { FLAG_N } else { 0 } }; }
+        macro_rules! set_flags { ($p:expr) => {{ let p = $p; c = p & FLAG_C; v = p & FLAG_V; nz = (p & FLAG_Z ^ FLAG_Z) | (p & FLAG_N) << 1; rest = p & (FLAG_I | FLAG_D); }}; }
 
-    fn fetch16(&mut self, mem: &dyn MemAccess) -> u16 {
-        let lo = self.fetch(mem) as u16;
-        let hi = self.fetch(mem) as u16;
-        (hi << 8) | lo
-    }
-
-    fn push(&mut self, mem: &mut dyn MemAccess, val: u8) {
-        mem.write(0x0100 | self.sp as u16, val);
-        self.sp = self.sp.wrapping_sub(1);
-    }
-
-    fn push16(&mut self, mem: &mut dyn MemAccess, val: u16) {
-        self.push(mem, (val >> 8) as u8);
-        self.push(mem, val as u8);
-    }
-
-    fn pull(&mut self, mem: &dyn MemAccess) -> u8 {
-        self.sp = self.sp.wrapping_add(1);
-        mem.read(0x0100 | self.sp as u16)
-    }
-
-    fn pull16(&mut self, mem: &dyn MemAccess) -> u16 {
-        let lo = self.pull(mem) as u16;
-        let hi = self.pull(mem) as u16;
-        (hi << 8) | lo
-    }
-
-    fn set_flag(&mut self, flag: u8, cond: bool) {
-        if cond {
-            self.p |= flag;
-        } else {
-            self.p &= !flag;
-        }
-    }
-
-    fn get_flag(&self, flag: u8) -> bool {
-        self.p & flag != 0
-    }
-
-    fn update_nz(&mut self, val: u8) {
-        self.set_flag(FLAG_Z, val == 0);
-        self.set_flag(FLAG_N, val & 0x80 != 0);
-    }
-
-    /// Resolve effective address for the given addressing mode
-    fn resolve_addr(&mut self, mode: AddrMode, mem: &dyn MemAccess) -> u16 {
-        match mode {
-            AddrMode::Imm => {
-                let addr = self.pc;
-                self.pc = self.pc.wrapping_add(1);
-                addr
+        macro_rules! lda { ($v:expr) => {{ a = $v; nz = a; }}; }
+        macro_rules! ldx { ($v:expr) => {{ x = $v; nz = x; }}; }
+        macro_rules! ldy { ($v:expr) => {{ y = $v; nz = y; }}; }
+        macro_rules! ora { ($v:expr) => {{ a |= $v; nz = a; }}; }
+        macro_rules! and { ($v:expr) => {{ a &= $v; nz = a; }}; }
+        macro_rules! eor { ($v:expr) => {{ a ^= $v; nz = a; }}; }
+        macro_rules! cmp { ($r:expr, $v:expr) => {{ let t = $r + 0x100 - $v; c = t >> 8; nz = t & 0xFF; }}; }
+        macro_rules! adc { ($v:expr) => {{
+            let m = $v;
+            if rest & FLAG_D == 0 {
+                let t = a + m + c;
+                v = (a ^ t) & (m ^ t) & 0x80;
+                c = t >> 8;
+                a = t & 0xFF;
+                nz = a;
+            } else {
+                (a, c, v, nz) = adc_decimal(a, m, c);
             }
-            AddrMode::Zp => self.fetch(mem) as u16,
-            AddrMode::ZpX => (self.fetch(mem).wrapping_add(self.x)) as u16,
-            AddrMode::ZpY => (self.fetch(mem).wrapping_add(self.y)) as u16,
-            AddrMode::Abs => self.fetch16(mem),
-            AddrMode::AbsX => {
-                let base = self.fetch16(mem);
-                let addr = base.wrapping_add(self.x as u16);
-                self.crossed = (base ^ addr) & 0xFF00 != 0;
-                addr
+            v >>= 1;
+        }}; }
+        macro_rules! sbc { ($v:expr) => {{
+            let m = $v;
+            let t = a + 0xFF - m + c;
+            let r = if rest & FLAG_D == 0 { t & 0xFF } else { sbc_decimal(a, m, c) };
+            // All flags come from the binary result, also in decimal mode (NMOS).
+            v = ((a ^ t) & (a ^ m) & 0x80) >> 1;
+            c = t >> 8;
+            nz = t & 0xFF;
+            a = r;
+        }}; }
+        macro_rules! bit { ($v:expr) => {{ let m = $v; nz = a & m | (m & 0x80) << 1; v = m & FLAG_V; }}; }
+        macro_rules! asl { ($v:expr) => {{ let t = $v << 1; c = t >> 8; nz = t & 0xFF; nz }}; }
+        macro_rules! lsr { ($v:expr) => {{ let t = $v; c = t & 1; nz = t >> 1; nz }}; }
+        macro_rules! rol { ($v:expr) => {{ let t = $v << 1 | c; c = t >> 8; nz = t & 0xFF; nz }}; }
+        macro_rules! ror { ($v:expr) => {{ let t = $v | c << 8; c = t & 1; nz = t >> 1; nz }}; }
+        macro_rules! inc { ($v:expr) => {{ nz = $v + 1 & 0xFF; nz }}; }
+        macro_rules! dec { ($v:expr) => {{ nz = $v.wrapping_sub(1) & 0xFF; nz }}; }
+        // Read, change, write: on the zero page and stack, and anywhere.
+        macro_rules! mzp { ($f:ident, $e:expr) => {{ let e = $e; let t = zp!(e); let r = $f!(t); szp!(e, r); r }}; }
+        macro_rules! mem { ($f:ident, $e:expr) => {{
+            let e = $e;
+            let t = mem.read(e as u16, clk - 3) as u32;
+            let r = $f!(t);
+            mem.write_back(e as u16, t as u8, clk - 2);
+            wr!(e, r);
+            r
+        }}; }
+        macro_rules! branch { ($cond:expr) => {{
+            pc += 2;
+            if $cond {
+                let t = pc.wrapping_add(mem.byte(at + 1) as i8 as u32) & 0xFFFF;
+                clk += 1 + ((t ^ pc) >> 8 & 1) as i32;
+                pc = t;
             }
-            AddrMode::AbsY => {
-                let base = self.fetch16(mem);
-                let addr = base.wrapping_add(self.y as u16);
-                self.crossed = (base ^ addr) & 0xFF00 != 0;
-                addr
-            }
-            AddrMode::Ind => {
-                let ptr = self.fetch16(mem);
-                // 6502 bug: wraps within page for indirect JMP
-                let lo = mem.read(ptr) as u16;
-                let hi_addr = (ptr & 0xFF00) | (ptr.wrapping_add(1) & 0x00FF);
-                let hi = mem.read(hi_addr) as u16;
-                (hi << 8) | lo
-            }
-            AddrMode::IndX => {
-                let base = self.fetch(mem);
-                let ptr = base.wrapping_add(self.x);
-                let lo = mem.read(ptr as u16) as u16;
-                let hi = mem.read(ptr.wrapping_add(1) as u16) as u16;
-                (hi << 8) | lo
-            }
-            AddrMode::IndY => {
-                let ptr = self.fetch(mem);
-                let lo = mem.read(ptr as u16) as u16;
-                let hi = mem.read(ptr.wrapping_add(1) as u16) as u16;
-                let base = (hi << 8) | lo;
-                let addr = base.wrapping_add(self.y as u16);
-                self.crossed = (base ^ addr) & 0xFF00 != 0;
-                addr
-            }
-            AddrMode::Rel => {
-                let offset = self.fetch(mem) as i8;
-                self.pc.wrapping_add(offset as u16)
-            }
-            AddrMode::Imp => 0, // Not used for address resolution
-        }
-    }
+        }}; }
+        // SHA, SHX, SHY, TAS: the value is ANDed with the base's high byte plus one.
+        macro_rules! sh { ($base:expr, $i:expr, $v:expr) => {{ let b = $base; wr!(b + $i & 0xFFFF, $v & (b >> 8) + 1); }}; }
 
-    /// Read-type access: indexed modes cost one extra cycle on a page crossing.
-    fn read_operand(&mut self, mode: AddrMode, mem: &dyn MemAccess) -> u8 {
-        let addr = self.resolve_addr(mode, mem);
-        if self.crossed {
-            self.extra_cycles += 1;
-        }
-        mem.read(addr)
-    }
+        while clk < limit {
+            pc &= 0xFFFF;
+            at = mem.code(pc as u16);
+            op = mem.byte(at) as u32;
+            clk += CYCLES[op as usize] as i32;
+            match op as u8 {
+                0xA9 => lda!(op8!()), 0xA5 => lda!(zp!(op8!())), 0xB5 => lda!(zp!(zpx!())), 0xAD => lda!(rd!(op16!())),
+                0xBD => lda!(rd!(abxr!())), 0xB9 => lda!(rd!(abyr!())), 0xA1 => lda!(rd!(izx!())), 0xB1 => lda!(rd!(izyr!())),
+                0xA2 => ldx!(op8!()), 0xA6 => ldx!(zp!(op8!())), 0xB6 => ldx!(zp!(zpy!())), 0xAE => ldx!(rd!(op16!())), 0xBE => ldx!(rd!(abyr!())),
+                0xA0 => ldy!(op8!()), 0xA4 => ldy!(zp!(op8!())), 0xB4 => ldy!(zp!(zpx!())), 0xAC => ldy!(rd!(op16!())), 0xBC => ldy!(rd!(abxr!())),
 
-    fn branch(&mut self, mem: &dyn MemAccess, cond: bool) -> u32 {
-        let offset = self.fetch(mem) as i8;
-        if cond {
-            let old_pc = self.pc;
-            self.pc = self.pc.wrapping_add(offset as u16);
-            // Extra cycle for branch taken, +1 more if page crossed
-            if (old_pc & 0xFF00) != (self.pc & 0xFF00) { 4 } else { 3 }
-        } else {
-            2
-        }
-    }
+                0x85 => szp!(op8!(), a), 0x95 => szp!(zpx!(), a), 0x8D => wr!(op16!(), a), 0x9D => wr!(abx!(), a),
+                0x99 => wr!(aby!(), a), 0x81 => wr!(izx!(), a), 0x91 => wr!(izy!(), a),
+                0x86 => szp!(op8!(), x), 0x96 => szp!(zpy!(), x), 0x8E => wr!(op16!(), x),
+                0x84 => szp!(op8!(), y), 0x94 => szp!(zpx!(), y), 0x8C => wr!(op16!(), y),
 
-    fn adc(&mut self, val: u8) {
-        let carry = self.get_flag(FLAG_C) as u16;
-        let a = self.a as u16;
-        let v = val as u16;
-        let bin = a + v + carry;
+                0x09 => ora!(op8!()), 0x05 => ora!(zp!(op8!())), 0x15 => ora!(zp!(zpx!())), 0x0D => ora!(rd!(op16!())),
+                0x1D => ora!(rd!(abxr!())), 0x19 => ora!(rd!(abyr!())), 0x01 => ora!(rd!(izx!())), 0x11 => ora!(rd!(izyr!())),
+                0x29 => and!(op8!()), 0x25 => and!(zp!(op8!())), 0x35 => and!(zp!(zpx!())), 0x2D => and!(rd!(op16!())),
+                0x3D => and!(rd!(abxr!())), 0x39 => and!(rd!(abyr!())), 0x21 => and!(rd!(izx!())), 0x31 => and!(rd!(izyr!())),
+                0x49 => eor!(op8!()), 0x45 => eor!(zp!(op8!())), 0x55 => eor!(zp!(zpx!())), 0x4D => eor!(rd!(op16!())),
+                0x5D => eor!(rd!(abxr!())), 0x59 => eor!(rd!(abyr!())), 0x41 => eor!(rd!(izx!())), 0x51 => eor!(rd!(izyr!())),
+                0x69 => adc!(op8!()), 0x65 => adc!(zp!(op8!())), 0x75 => adc!(zp!(zpx!())), 0x6D => adc!(rd!(op16!())),
+                0x7D => adc!(rd!(abxr!())), 0x79 => adc!(rd!(abyr!())), 0x61 => adc!(rd!(izx!())), 0x71 => adc!(rd!(izyr!())),
+                0xE9 | 0xEB => sbc!(op8!()), 0xE5 => sbc!(zp!(op8!())), 0xF5 => sbc!(zp!(zpx!())), 0xED => sbc!(rd!(op16!())),
+                0xFD => sbc!(rd!(abxr!())), 0xF9 => sbc!(rd!(abyr!())), 0xE1 => sbc!(rd!(izx!())), 0xF1 => sbc!(rd!(izyr!())),
+                0xC9 => cmp!(a, op8!()), 0xC5 => cmp!(a, zp!(op8!())), 0xD5 => cmp!(a, zp!(zpx!())), 0xCD => cmp!(a, rd!(op16!())),
+                0xDD => cmp!(a, rd!(abxr!())), 0xD9 => cmp!(a, rd!(abyr!())), 0xC1 => cmp!(a, rd!(izx!())), 0xD1 => cmp!(a, rd!(izyr!())),
+                0xE0 => cmp!(x, op8!()), 0xE4 => cmp!(x, zp!(op8!())), 0xEC => cmp!(x, rd!(op16!())),
+                0xC0 => cmp!(y, op8!()), 0xC4 => cmp!(y, zp!(op8!())), 0xCC => cmp!(y, rd!(op16!())),
+                0x24 => bit!(zp!(op8!())), 0x2C => bit!(rd!(op16!())),
 
-        if self.get_flag(FLAG_D) {
-            // NMOS decimal mode (6502.org "Decimal Mode" appendix A): Z comes
-            // from the binary sum, N and V from the intermediate result.
-            let mut lo = (a & 0x0F) + (v & 0x0F) + carry;
-            if lo >= 0x0A {
-                lo = ((lo + 0x06) & 0x0F) + 0x10;
-            }
-            let mut tmp = (a & 0xF0) + (v & 0xF0) + lo;
-            self.set_flag(FLAG_Z, bin & 0xFF == 0);
-            self.set_flag(FLAG_N, tmp & 0x80 != 0);
-            self.set_flag(FLAG_V, (!(a ^ v) & (a ^ tmp) & 0x80) != 0);
-            if tmp >= 0xA0 {
-                tmp += 0x60;
-            }
-            self.set_flag(FLAG_C, tmp > 0xFF);
-            self.a = tmp as u8;
-        } else {
-            self.set_flag(FLAG_C, bin > 0xFF);
-            self.set_flag(FLAG_V, (!(a ^ v) & (a ^ bin) & 0x80) != 0);
-            self.a = bin as u8;
-            self.update_nz(self.a);
-        }
-    }
+                0xAA => { pc += 1; ldx!(a) } 0xA8 => { pc += 1; ldy!(a) } 0x8A => { pc += 1; lda!(x) } 0x98 => { pc += 1; lda!(y) }
+                0xBA => { pc += 1; ldx!(sp) } 0x9A => { pc += 1; sp = x }
+                0xE8 => { pc += 1; x = inc!(x) } 0xC8 => { pc += 1; y = inc!(y) }
+                0xCA => { pc += 1; x = dec!(x) } 0x88 => { pc += 1; y = dec!(y) }
+                0x0A => { pc += 1; a = asl!(a) } 0x4A => { pc += 1; a = lsr!(a) } 0x2A => { pc += 1; a = rol!(a) } 0x6A => { pc += 1; a = ror!(a) }
 
-    fn sbc(&mut self, val: u8) {
-        let borrow = !self.get_flag(FLAG_C) as i16;
-        let a = self.a as i16;
-        let v = val as i16;
-        let bin = a - v - borrow;
-        // All SBC flags come from the binary result, also in decimal mode (NMOS).
-        self.set_flag(FLAG_C, bin >= 0);
-        self.set_flag(FLAG_V, ((a ^ v) & (a ^ bin) & 0x80) != 0);
-        self.update_nz(bin as u8);
+                0x06 => { mzp!(asl, op8!()); } 0x16 => { mzp!(asl, zpx!()); } 0x0E => { mem!(asl, op16!()); } 0x1E => { mem!(asl, abx!()); }
+                0x46 => { mzp!(lsr, op8!()); } 0x56 => { mzp!(lsr, zpx!()); } 0x4E => { mem!(lsr, op16!()); } 0x5E => { mem!(lsr, abx!()); }
+                0x26 => { mzp!(rol, op8!()); } 0x36 => { mzp!(rol, zpx!()); } 0x2E => { mem!(rol, op16!()); } 0x3E => { mem!(rol, abx!()); }
+                0x66 => { mzp!(ror, op8!()); } 0x76 => { mzp!(ror, zpx!()); } 0x6E => { mem!(ror, op16!()); } 0x7E => { mem!(ror, abx!()); }
+                0xE6 => { mzp!(inc, op8!()); } 0xF6 => { mzp!(inc, zpx!()); } 0xEE => { mem!(inc, op16!()); } 0xFE => { mem!(inc, abx!()); }
+                0xC6 => { mzp!(dec, op8!()); } 0xD6 => { mzp!(dec, zpx!()); } 0xCE => { mem!(dec, op16!()); } 0xDE => { mem!(dec, abx!()); }
 
-        if self.get_flag(FLAG_D) {
-            let mut lo = (a & 0x0F) - (v & 0x0F) - borrow;
-            if lo < 0 {
-                lo = ((lo - 0x06) & 0x0F) - 0x10;
-            }
-            let mut tmp = (a & 0xF0) - (v & 0xF0) + lo;
-            if tmp < 0 {
-                tmp -= 0x60;
-            }
-            self.a = tmp as u8;
-        } else {
-            self.a = bin as u8;
-        }
-    }
-
-    fn compare(&mut self, reg: u8, val: u8) {
-        let result = reg.wrapping_sub(val);
-        self.set_flag(FLAG_C, reg >= val);
-        self.update_nz(result);
-    }
-
-    fn execute(&mut self, opcode: u8, mem: &mut dyn MemAccess) -> u32 {
-        match opcode {
-            // BRK
-            0x00 => {
-                self.pc = self.pc.wrapping_add(1); // Skip padding byte
-                self.push16(mem, self.pc);
-                self.push(mem, self.p | FLAG_B | FLAG_U);
-                self.p |= FLAG_I;
-                let lo = mem.read(0xFFFE) as u16;
-                let hi = mem.read(0xFFFF) as u16;
-                self.pc = (hi << 8) | lo;
-                7
-            }
-
-            // ORA
-            0x01 => { let v = self.read_operand(AddrMode::IndX, mem); self.a |= v; self.update_nz(self.a); 6 }
-            0x05 => { let v = self.read_operand(AddrMode::Zp, mem); self.a |= v; self.update_nz(self.a); 3 }
-            0x09 => { let v = self.read_operand(AddrMode::Imm, mem); self.a |= v; self.update_nz(self.a); 2 }
-            0x0D => { let v = self.read_operand(AddrMode::Abs, mem); self.a |= v; self.update_nz(self.a); 4 }
-            0x11 => { let v = self.read_operand(AddrMode::IndY, mem); self.a |= v; self.update_nz(self.a); 5 }
-            0x15 => { let v = self.read_operand(AddrMode::ZpX, mem); self.a |= v; self.update_nz(self.a); 4 }
-            0x19 => { let v = self.read_operand(AddrMode::AbsY, mem); self.a |= v; self.update_nz(self.a); 4 }
-            0x1D => { let v = self.read_operand(AddrMode::AbsX, mem); self.a |= v; self.update_nz(self.a); 4 }
-
-            // AND
-            0x21 => { let v = self.read_operand(AddrMode::IndX, mem); self.a &= v; self.update_nz(self.a); 6 }
-            0x25 => { let v = self.read_operand(AddrMode::Zp, mem); self.a &= v; self.update_nz(self.a); 3 }
-            0x29 => { let v = self.read_operand(AddrMode::Imm, mem); self.a &= v; self.update_nz(self.a); 2 }
-            0x2D => { let v = self.read_operand(AddrMode::Abs, mem); self.a &= v; self.update_nz(self.a); 4 }
-            0x31 => { let v = self.read_operand(AddrMode::IndY, mem); self.a &= v; self.update_nz(self.a); 5 }
-            0x35 => { let v = self.read_operand(AddrMode::ZpX, mem); self.a &= v; self.update_nz(self.a); 4 }
-            0x39 => { let v = self.read_operand(AddrMode::AbsY, mem); self.a &= v; self.update_nz(self.a); 4 }
-            0x3D => { let v = self.read_operand(AddrMode::AbsX, mem); self.a &= v; self.update_nz(self.a); 4 }
-
-            // EOR
-            0x41 => { let v = self.read_operand(AddrMode::IndX, mem); self.a ^= v; self.update_nz(self.a); 6 }
-            0x45 => { let v = self.read_operand(AddrMode::Zp, mem); self.a ^= v; self.update_nz(self.a); 3 }
-            0x49 => { let v = self.read_operand(AddrMode::Imm, mem); self.a ^= v; self.update_nz(self.a); 2 }
-            0x4D => { let v = self.read_operand(AddrMode::Abs, mem); self.a ^= v; self.update_nz(self.a); 4 }
-            0x51 => { let v = self.read_operand(AddrMode::IndY, mem); self.a ^= v; self.update_nz(self.a); 5 }
-            0x55 => { let v = self.read_operand(AddrMode::ZpX, mem); self.a ^= v; self.update_nz(self.a); 4 }
-            0x59 => { let v = self.read_operand(AddrMode::AbsY, mem); self.a ^= v; self.update_nz(self.a); 4 }
-            0x5D => { let v = self.read_operand(AddrMode::AbsX, mem); self.a ^= v; self.update_nz(self.a); 4 }
-
-            // ADC
-            0x61 => { let v = self.read_operand(AddrMode::IndX, mem); self.adc(v); 6 }
-            0x65 => { let v = self.read_operand(AddrMode::Zp, mem); self.adc(v); 3 }
-            0x69 => { let v = self.read_operand(AddrMode::Imm, mem); self.adc(v); 2 }
-            0x6D => { let v = self.read_operand(AddrMode::Abs, mem); self.adc(v); 4 }
-            0x71 => { let v = self.read_operand(AddrMode::IndY, mem); self.adc(v); 5 }
-            0x75 => { let v = self.read_operand(AddrMode::ZpX, mem); self.adc(v); 4 }
-            0x79 => { let v = self.read_operand(AddrMode::AbsY, mem); self.adc(v); 4 }
-            0x7D => { let v = self.read_operand(AddrMode::AbsX, mem); self.adc(v); 4 }
-
-            // SBC
-            0xE1 => { let v = self.read_operand(AddrMode::IndX, mem); self.sbc(v); 6 }
-            0xE5 => { let v = self.read_operand(AddrMode::Zp, mem); self.sbc(v); 3 }
-            0xE9 => { let v = self.read_operand(AddrMode::Imm, mem); self.sbc(v); 2 }
-            0xED => { let v = self.read_operand(AddrMode::Abs, mem); self.sbc(v); 4 }
-            0xF1 => { let v = self.read_operand(AddrMode::IndY, mem); self.sbc(v); 5 }
-            0xF5 => { let v = self.read_operand(AddrMode::ZpX, mem); self.sbc(v); 4 }
-            0xF9 => { let v = self.read_operand(AddrMode::AbsY, mem); self.sbc(v); 4 }
-            0xFD => { let v = self.read_operand(AddrMode::AbsX, mem); self.sbc(v); 4 }
-
-            // CMP
-            0xC1 => { let v = self.read_operand(AddrMode::IndX, mem); self.compare(self.a, v); 6 }
-            0xC5 => { let v = self.read_operand(AddrMode::Zp, mem); self.compare(self.a, v); 3 }
-            0xC9 => { let v = self.read_operand(AddrMode::Imm, mem); self.compare(self.a, v); 2 }
-            0xCD => { let v = self.read_operand(AddrMode::Abs, mem); self.compare(self.a, v); 4 }
-            0xD1 => { let v = self.read_operand(AddrMode::IndY, mem); self.compare(self.a, v); 5 }
-            0xD5 => { let v = self.read_operand(AddrMode::ZpX, mem); self.compare(self.a, v); 4 }
-            0xD9 => { let v = self.read_operand(AddrMode::AbsY, mem); self.compare(self.a, v); 4 }
-            0xDD => { let v = self.read_operand(AddrMode::AbsX, mem); self.compare(self.a, v); 4 }
-
-            // CPX
-            0xE0 => { let v = self.read_operand(AddrMode::Imm, mem); self.compare(self.x, v); 2 }
-            0xE4 => { let v = self.read_operand(AddrMode::Zp, mem); self.compare(self.x, v); 3 }
-            0xEC => { let v = self.read_operand(AddrMode::Abs, mem); self.compare(self.x, v); 4 }
-
-            // CPY
-            0xC0 => { let v = self.read_operand(AddrMode::Imm, mem); self.compare(self.y, v); 2 }
-            0xC4 => { let v = self.read_operand(AddrMode::Zp, mem); self.compare(self.y, v); 3 }
-            0xCC => { let v = self.read_operand(AddrMode::Abs, mem); self.compare(self.y, v); 4 }
-
-            // LDA
-            0xA1 => { self.a = self.read_operand(AddrMode::IndX, mem); self.update_nz(self.a); 6 }
-            0xA5 => { self.a = self.read_operand(AddrMode::Zp, mem); self.update_nz(self.a); 3 }
-            0xA9 => { self.a = self.read_operand(AddrMode::Imm, mem); self.update_nz(self.a); 2 }
-            0xAD => { self.a = self.read_operand(AddrMode::Abs, mem); self.update_nz(self.a); 4 }
-            0xB1 => { self.a = self.read_operand(AddrMode::IndY, mem); self.update_nz(self.a); 5 }
-            0xB5 => { self.a = self.read_operand(AddrMode::ZpX, mem); self.update_nz(self.a); 4 }
-            0xB9 => { self.a = self.read_operand(AddrMode::AbsY, mem); self.update_nz(self.a); 4 }
-            0xBD => { self.a = self.read_operand(AddrMode::AbsX, mem); self.update_nz(self.a); 4 }
-
-            // LDX
-            0xA2 => { self.x = self.read_operand(AddrMode::Imm, mem); self.update_nz(self.x); 2 }
-            0xA6 => { self.x = self.read_operand(AddrMode::Zp, mem); self.update_nz(self.x); 3 }
-            0xAE => { self.x = self.read_operand(AddrMode::Abs, mem); self.update_nz(self.x); 4 }
-            0xB6 => { self.x = self.read_operand(AddrMode::ZpY, mem); self.update_nz(self.x); 4 }
-            0xBE => { self.x = self.read_operand(AddrMode::AbsY, mem); self.update_nz(self.x); 4 }
-
-            // LDY
-            0xA0 => { self.y = self.read_operand(AddrMode::Imm, mem); self.update_nz(self.y); 2 }
-            0xA4 => { self.y = self.read_operand(AddrMode::Zp, mem); self.update_nz(self.y); 3 }
-            0xAC => { self.y = self.read_operand(AddrMode::Abs, mem); self.update_nz(self.y); 4 }
-            0xB4 => { self.y = self.read_operand(AddrMode::ZpX, mem); self.update_nz(self.y); 4 }
-            0xBC => { self.y = self.read_operand(AddrMode::AbsX, mem); self.update_nz(self.y); 4 }
-
-            // STA
-            0x81 => { let a = self.resolve_addr(AddrMode::IndX, mem); mem.write(a, self.a); 6 }
-            0x85 => { let a = self.resolve_addr(AddrMode::Zp, mem); mem.write(a, self.a); 3 }
-            0x8D => { let a = self.resolve_addr(AddrMode::Abs, mem); mem.write(a, self.a); 4 }
-            0x91 => { let a = self.resolve_addr(AddrMode::IndY, mem); mem.write(a, self.a); 6 }
-            0x95 => { let a = self.resolve_addr(AddrMode::ZpX, mem); mem.write(a, self.a); 4 }
-            0x99 => { let a = self.resolve_addr(AddrMode::AbsY, mem); mem.write(a, self.a); 5 }
-            0x9D => { let a = self.resolve_addr(AddrMode::AbsX, mem); mem.write(a, self.a); 5 }
-
-            // STX
-            0x86 => { let a = self.resolve_addr(AddrMode::Zp, mem); mem.write(a, self.x); 3 }
-            0x8E => { let a = self.resolve_addr(AddrMode::Abs, mem); mem.write(a, self.x); 4 }
-            0x96 => { let a = self.resolve_addr(AddrMode::ZpY, mem); mem.write(a, self.x); 4 }
-
-            // STY
-            0x84 => { let a = self.resolve_addr(AddrMode::Zp, mem); mem.write(a, self.y); 3 }
-            0x8C => { let a = self.resolve_addr(AddrMode::Abs, mem); mem.write(a, self.y); 4 }
-            0x94 => { let a = self.resolve_addr(AddrMode::ZpX, mem); mem.write(a, self.y); 4 }
-
-            // Transfer
-            0xAA => { self.x = self.a; self.update_nz(self.x); 2 } // TAX
-            0xA8 => { self.y = self.a; self.update_nz(self.y); 2 } // TAY
-            0x8A => { self.a = self.x; self.update_nz(self.a); 2 } // TXA
-            0x98 => { self.a = self.y; self.update_nz(self.a); 2 } // TYA
-            0xBA => { self.x = self.sp; self.update_nz(self.x); 2 } // TSX
-            0x9A => { self.sp = self.x; 2 }                         // TXS
-
-            // Stack
-            0x48 => { self.push(mem, self.a); 3 }                    // PHA
-            0x08 => { self.push(mem, self.p | FLAG_B | FLAG_U); 3 } // PHP
-            0x68 => { self.a = self.pull(mem); self.update_nz(self.a); 4 } // PLA
-            0x28 => { self.p = (self.pull(mem) & !FLAG_B) | FLAG_U; 4 }    // PLP
-
-            // ASL
-            0x0A => { // ASL A
-                self.set_flag(FLAG_C, self.a & 0x80 != 0);
-                self.a <<= 1;
-                self.update_nz(self.a);
-                2
-            }
-            0x06 => { self.asl_mem(AddrMode::Zp, mem); 5 }
-            0x0E => { self.asl_mem(AddrMode::Abs, mem); 6 }
-            0x16 => { self.asl_mem(AddrMode::ZpX, mem); 6 }
-            0x1E => { self.asl_mem(AddrMode::AbsX, mem); 7 }
-
-            // LSR
-            0x4A => { // LSR A
-                self.set_flag(FLAG_C, self.a & 0x01 != 0);
-                self.a >>= 1;
-                self.update_nz(self.a);
-                2
-            }
-            0x46 => { self.lsr_mem(AddrMode::Zp, mem); 5 }
-            0x4E => { self.lsr_mem(AddrMode::Abs, mem); 6 }
-            0x56 => { self.lsr_mem(AddrMode::ZpX, mem); 6 }
-            0x5E => { self.lsr_mem(AddrMode::AbsX, mem); 7 }
-
-            // ROL
-            0x2A => { // ROL A
-                let carry = if self.get_flag(FLAG_C) { 1 } else { 0 };
-                self.set_flag(FLAG_C, self.a & 0x80 != 0);
-                self.a = (self.a << 1) | carry;
-                self.update_nz(self.a);
-                2
-            }
-            0x26 => { self.rol_mem(AddrMode::Zp, mem); 5 }
-            0x2E => { self.rol_mem(AddrMode::Abs, mem); 6 }
-            0x36 => { self.rol_mem(AddrMode::ZpX, mem); 6 }
-            0x3E => { self.rol_mem(AddrMode::AbsX, mem); 7 }
-
-            // ROR
-            0x6A => { // ROR A
-                let carry = if self.get_flag(FLAG_C) { 0x80 } else { 0 };
-                self.set_flag(FLAG_C, self.a & 0x01 != 0);
-                self.a = (self.a >> 1) | carry;
-                self.update_nz(self.a);
-                2
-            }
-            0x66 => { self.ror_mem(AddrMode::Zp, mem); 5 }
-            0x6E => { self.ror_mem(AddrMode::Abs, mem); 6 }
-            0x76 => { self.ror_mem(AddrMode::ZpX, mem); 6 }
-            0x7E => { self.ror_mem(AddrMode::AbsX, mem); 7 }
-
-            // INC
-            0xE6 => { self.inc_mem(AddrMode::Zp, mem); 5 }
-            0xEE => { self.inc_mem(AddrMode::Abs, mem); 6 }
-            0xF6 => { self.inc_mem(AddrMode::ZpX, mem); 6 }
-            0xFE => { self.inc_mem(AddrMode::AbsX, mem); 7 }
-
-            // DEC
-            0xC6 => { self.dec_mem(AddrMode::Zp, mem); 5 }
-            0xCE => { self.dec_mem(AddrMode::Abs, mem); 6 }
-            0xD6 => { self.dec_mem(AddrMode::ZpX, mem); 6 }
-            0xDE => { self.dec_mem(AddrMode::AbsX, mem); 7 }
-
-            // INX, INY, DEX, DEY
-            0xE8 => { self.x = self.x.wrapping_add(1); self.update_nz(self.x); 2 } // INX
-            0xC8 => { self.y = self.y.wrapping_add(1); self.update_nz(self.y); 2 } // INY
-            0xCA => { self.x = self.x.wrapping_sub(1); self.update_nz(self.x); 2 } // DEX
-            0x88 => { self.y = self.y.wrapping_sub(1); self.update_nz(self.y); 2 } // DEY
-
-            // BIT
-            0x24 => { let v = self.read_operand(AddrMode::Zp, mem); self.bit_test(v); 3 }
-            0x2C => { let v = self.read_operand(AddrMode::Abs, mem); self.bit_test(v); 4 }
-
-            // Branches
-            0x10 => self.branch(mem, !self.get_flag(FLAG_N)), // BPL
-            0x30 => self.branch(mem, self.get_flag(FLAG_N)),  // BMI
-            0x50 => self.branch(mem, !self.get_flag(FLAG_V)), // BVC
-            0x70 => self.branch(mem, self.get_flag(FLAG_V)),  // BVS
-            0x90 => self.branch(mem, !self.get_flag(FLAG_C)), // BCC
-            0xB0 => self.branch(mem, self.get_flag(FLAG_C)),  // BCS
-            0xD0 => self.branch(mem, !self.get_flag(FLAG_Z)), // BNE
-            0xF0 => self.branch(mem, self.get_flag(FLAG_Z)),  // BEQ
-
-            // JMP
-            0x4C => { self.pc = self.resolve_addr(AddrMode::Abs, mem); 3 }
-            0x6C => { self.pc = self.resolve_addr(AddrMode::Ind, mem); 5 }
-
-            // JSR
-            0x20 => {
-                let target = self.fetch16(mem);
-                self.push16(mem, self.pc.wrapping_sub(1));
-                self.pc = target;
-                6
-            }
-
-            // RTS
-            0x60 => {
-                self.pc = self.pull16(mem).wrapping_add(1);
-                6
-            }
-
-            // RTI
-            0x40 => {
-                self.p = (self.pull(mem) & !FLAG_B) | FLAG_U;
-                self.pc = self.pull16(mem);
-                6
-            }
-
-            // Flag instructions
-            0x18 => { self.p &= !FLAG_C; 2 } // CLC
-            0x38 => { self.p |= FLAG_C; 2 }  // SEC
-            0x58 => { self.p &= !FLAG_I; 2 } // CLI
-            0x78 => { self.p |= FLAG_I; 2 }  // SEI
-            0xB8 => { self.p &= !FLAG_V; 2 } // CLV
-            0xD8 => { self.p &= !FLAG_D; 2 } // CLD
-            0xF8 => { self.p |= FLAG_D; 2 }  // SED
-
-            // NOP
-            0xEA => 2,
-
-            // Undocumented opcodes
-            _ => self.undocumented(opcode, mem),
-        }
-    }
-
-    /// Undocumented opcodes. The stable ones are implemented; the unstable
-    /// ones are skipped with the correct operand length and no effect.
-    fn undocumented(&mut self, opcode: u8, mem: &mut dyn MemAccess) -> u32 {
-        match opcode {
-            // JAM / KIL: the CPU locks up.
-            0x02 | 0x12 | 0x22 | 0x32 | 0x42 | 0x52 | 0x62 | 0x72 | 0x92 | 0xB2 | 0xD2 | 0xF2 => {
-                self.halted = true;
-                2
-            }
-            // NOPs (implied)
-            0x1A | 0x3A | 0x5A | 0x7A | 0xDA | 0xFA => 2,
-            // NOP #imm
-            0x80 | 0x82 | 0x89 | 0xC2 | 0xE2 => {
-                self.pc = self.pc.wrapping_add(1);
-                2
-            }
-            // NOP zp / zp,X
-            0x04 | 0x44 | 0x64 => {
-                self.pc = self.pc.wrapping_add(1);
-                3
-            }
-            0x14 | 0x34 | 0x54 | 0x74 | 0xD4 | 0xF4 => {
-                self.pc = self.pc.wrapping_add(1);
-                4
-            }
-            // NOP abs / abs,X
-            0x0C => {
-                self.pc = self.pc.wrapping_add(2);
-                4
-            }
-            0x1C | 0x3C | 0x5C | 0x7C | 0xDC | 0xFC => {
-                self.read_operand(AddrMode::AbsX, mem);
-                4
-            }
-            // Immediate-mode oddities
-            0x0B | 0x2B => {
-                // ANC
-                let v = self.read_operand(AddrMode::Imm, mem);
-                self.a &= v;
-                self.update_nz(self.a);
-                self.set_flag(FLAG_C, self.a & 0x80 != 0);
-                2
-            }
-            0x4B => {
-                // ALR: AND then LSR A
-                let v = self.read_operand(AddrMode::Imm, mem);
-                self.a &= v;
-                self.set_flag(FLAG_C, self.a & 1 != 0);
-                self.a >>= 1;
-                self.update_nz(self.a);
-                2
-            }
-            0x6B => {
-                // ARR (binary mode behaviour)
-                let v = self.read_operand(AddrMode::Imm, mem);
-                self.a &= v;
-                self.a = (self.a >> 1) | if self.get_flag(FLAG_C) { 0x80 } else { 0 };
-                self.update_nz(self.a);
-                self.set_flag(FLAG_C, self.a & 0x40 != 0);
-                self.set_flag(FLAG_V, ((self.a >> 6) ^ (self.a >> 5)) & 1 != 0);
-                2
-            }
-            0xCB => {
-                // SBX: X = (A & X) - imm, flags like CMP
-                let v = self.read_operand(AddrMode::Imm, mem);
-                let ax = self.a & self.x;
-                self.set_flag(FLAG_C, ax >= v);
-                self.x = ax.wrapping_sub(v);
-                self.update_nz(self.x);
-                2
-            }
-            0xEB => {
-                let v = self.read_operand(AddrMode::Imm, mem);
-                self.sbc(v);
-                2
-            }
-            // Unstable: skip operand bytes only.
-            0x8B | 0xAB | 0x93 => {
-                self.pc = self.pc.wrapping_add(1);
-                if opcode == 0x93 { 6 } else { 2 }
-            }
-            0x9B | 0x9F | 0xBB | 0x9C | 0x9E => {
-                self.pc = self.pc.wrapping_add(2);
-                5
-            }
-            // The regular combination group (xxxxxx11).
-            _ if opcode & 0x03 == 0x03 => {
-                let (mode, base_cycles) = match (opcode >> 2) & 7 {
-                    0 => (AddrMode::IndX, 8),
-                    1 => (AddrMode::Zp, 5),
-                    3 => (AddrMode::Abs, 6),
-                    4 => (AddrMode::IndY, 8),
-                    5 => (if matches!(opcode, 0x97 | 0xB7) { AddrMode::ZpY } else { AddrMode::ZpX }, 6),
-                    6 => (AddrMode::AbsY, 7),
-                    _ => (if matches!(opcode, 0x9F | 0xBF) { AddrMode::AbsY } else { AddrMode::AbsX }, 7),
-                };
-                let addr = self.resolve_addr(mode, mem);
-                match opcode >> 5 {
-                    0 => {
-                        // SLO
-                        let v = mem.read(addr);
-                        self.set_flag(FLAG_C, v & 0x80 != 0);
-                        let r = v << 1;
-                        mem.write(addr, r);
-                        self.a |= r;
-                        self.update_nz(self.a);
-                        base_cycles
+                0xD0 => branch!(nz & 0xFF != 0), 0xF0 => branch!(nz & 0xFF == 0), 0x90 => branch!(c == 0), 0xB0 => branch!(c != 0),
+                0x10 => branch!(nz & 0x180 == 0), 0x30 => branch!(nz & 0x180 != 0), 0x50 => branch!(v == 0), 0x70 => branch!(v != 0),
+                0x4C => {
+                    let t = op16!();
+                    if t + 3 == pc && clk < limit {
+                        // JMP to itself: nothing can change before the next event.
+                        clk += (limit - clk + 2) / 3 * 3;
                     }
-                    1 => {
-                        // RLA
-                        let v = mem.read(addr);
-                        let c = self.get_flag(FLAG_C) as u8;
-                        self.set_flag(FLAG_C, v & 0x80 != 0);
-                        let r = (v << 1) | c;
-                        mem.write(addr, r);
-                        self.a &= r;
-                        self.update_nz(self.a);
-                        base_cycles
-                    }
-                    2 => {
-                        // SRE
-                        let v = mem.read(addr);
-                        self.set_flag(FLAG_C, v & 1 != 0);
-                        let r = v >> 1;
-                        mem.write(addr, r);
-                        self.a ^= r;
-                        self.update_nz(self.a);
-                        base_cycles
-                    }
-                    3 => {
-                        // RRA
-                        let v = mem.read(addr);
-                        let c = if self.get_flag(FLAG_C) { 0x80 } else { 0 };
-                        self.set_flag(FLAG_C, v & 1 != 0);
-                        let r = (v >> 1) | c;
-                        mem.write(addr, r);
-                        self.adc(r);
-                        base_cycles
-                    }
-                    4 => {
-                        // SAX
-                        mem.write(addr, self.a & self.x);
-                        base_cycles - 2
-                    }
-                    5 => {
-                        // LAX
-                        let v = mem.read(addr);
-                        self.a = v;
-                        self.x = v;
-                        self.update_nz(v);
-                        // A read, so the indexed modes cost less than a store
-                        // unless they cross a page.
-                        match mode {
-                            AddrMode::IndY => 5 + self.crossed as u32,
-                            AddrMode::AbsY => 4 + self.crossed as u32,
-                            _ => base_cycles - 2,
-                        }
-                    }
-                    6 => {
-                        // DCP
-                        let r = mem.read(addr).wrapping_sub(1);
-                        mem.write(addr, r);
-                        self.compare(self.a, r);
-                        base_cycles
-                    }
-                    _ => {
-                        // ISC
-                        let r = mem.read(addr).wrapping_add(1);
-                        mem.write(addr, r);
-                        self.sbc(r);
-                        base_cycles
+                    pc = t;
+                }
+                0x6C => {
+                    let t = arg16!(); // the high byte comes from the same page
+                    pc = rd!(t) | rd!(t & 0xFF00 | t + 1 & 0xFF) << 8;
+                }
+                0x20 => {
+                    let t = op16!();
+                    let r = pc - 1;
+                    push!(r >> 8);
+                    push!(r);
+                    pc = t;
+                }
+                0x60 => { pc = pull!(); pc = (pc | pull!() << 8) + 1; }
+                0x40 => {
+                    let f = pull!();
+                    set_flags!(f);
+                    pc = pull!();
+                    pc |= pull!() << 8;
+                    if rest & FLAG_I == 0 && mem.irq_line() {
+                        limit = clk;
                     }
                 }
+                0x00 => {
+                    pc += 2; // skips a padding byte
+                    push!(pc >> 8);
+                    push!(pc);
+                    push!(flags!() | FLAG_B);
+                    rest |= FLAG_I;
+                    pc = rd!(0xFFFE) | rd!(0xFFFF) << 8;
+                }
+                0x48 => { pc += 1; push!(a) }
+                0x08 => { pc += 1; push!(flags!() | FLAG_B) }
+                0x68 => { pc += 1; lda!(pull!()) }
+                0x28 | 0x58 => {
+                    pc += 1;
+                    let was = rest & FLAG_I;
+                    if op == 0x28 {
+                        let f = pull!();
+                        set_flags!(f);
+                    } else {
+                        rest &= !FLAG_I;
+                    }
+                    if was != 0 && rest & FLAG_I == 0 && mem.irq_line() {
+                        self.irq_due = true; // after the next instruction
+                        limit = clk + 1;
+                    }
+                }
+                0x18 => { pc += 1; c = 0 } 0x38 => { pc += 1; c = 1 } 0x78 => { pc += 1; rest |= FLAG_I }
+                0xB8 => { pc += 1; v = 0 } 0xD8 => { pc += 1; rest &= !FLAG_D } 0xF8 => { pc += 1; rest |= FLAG_D }
+                0xEA | 0x1A | 0x3A | 0x5A | 0x7A | 0xDA | 0xFA => pc += 1,
+
+                // Undocumented: NOPs that fetch operands.
+                0x80 | 0x82 | 0x89 | 0xC2 | 0xE2 | 0x04 | 0x44 | 0x64 | 0x14 | 0x34 | 0x54 | 0x74 | 0xD4 | 0xF4 => pc += 2,
+                0x0C => pc += 3,
+                0x1C | 0x3C | 0x5C | 0x7C | 0xDC | 0xFC => { rd!(abxr!()); }
+                // LAX, SAX
+                0xA7 => { lda!(zp!(op8!())); x = a } 0xB7 => { lda!(zp!(zpy!())); x = a } 0xAF => { lda!(rd!(op16!())); x = a }
+                0xBF => { lda!(rd!(abyr!())); x = a } 0xA3 => { lda!(rd!(izx!())); x = a } 0xB3 => { lda!(rd!(izyr!())); x = a }
+                0x87 => szp!(op8!(), a & x), 0x97 => szp!(zpy!(), a & x), 0x8F => wr!(op16!(), a & x), 0x83 => wr!(izx!(), a & x),
+                // A shift or count on memory combined with an operation on A.
+                0x07 | 0x17 | 0x0F | 0x1F | 0x1B | 0x03 | 0x13 | 0x27 | 0x37 | 0x2F | 0x3F | 0x3B | 0x23 | 0x33 | 0x47 | 0x57 | 0x4F
+                | 0x5F | 0x5B | 0x43 | 0x53 | 0x67 | 0x77 | 0x6F | 0x7F | 0x7B | 0x63 | 0x73 | 0xC7 | 0xD7 | 0xCF | 0xDF | 0xDB | 0xC3
+                | 0xD3 | 0xE7 | 0xF7 | 0xEF | 0xFF | 0xFB | 0xE3 | 0xF3 => {
+                    let e = match op >> 2 & 7 {
+                        0 => izx!(),
+                        1 => op8!(),
+                        3 => op16!(),
+                        4 => izy!(),
+                        5 => zpx!(),
+                        6 => aby!(),
+                        _ => abx!(),
+                    };
+                    match op >> 5 {
+                        0 => { let r = mem!(asl, e); ora!(r) }
+                        1 => { let r = mem!(rol, e); and!(r) }
+                        2 => { let r = mem!(lsr, e); eor!(r) }
+                        3 => { let r = mem!(ror, e); adc!(r) }
+                        6 => { let r = mem!(dec, e); cmp!(a, r) }
+                        _ => { let r = mem!(inc, e); sbc!(r) }
+                    }
+                }
+                0x0B | 0x2B => { and!(op8!()); c = a >> 7 }
+                0x4B => { a &= op8!(); a = lsr!(a) }
+                0x6B => {
+                    let t = a & op8!();
+                    a = t >> 1 | c << 7;
+                    nz = a;
+                    v = (a << 1 ^ a) << 1 & 0x80;
+                    v >>= 1;
+                    if rest & FLAG_D == 0 {
+                        c = a >> 6 & 1;
+                    } else {
+                        if (t & 0x0F) + (t & 1) > 5 {
+                            a = a & 0xF0 | a + 6 & 0x0F;
+                        }
+                        c = ((t & 0xF0) + (t & 0x10) > 0x50) as u32;
+                        if c != 0 {
+                            a = a + 0x60 & 0xFF;
+                        }
+                    }
+                }
+                0xCB => { let r = a & x; cmp!(r, op8!()); x = nz }
+                0x8B => lda!((a | 0xEE) & x & op8!()),
+                0xAB => { lda!((a | 0xEE) & op8!()); x = a }
+                0x93 => { let z = op8!(); sh!(low16!(z), y, a & x) }
+                0x9F => sh!(op16!(), y, a & x),
+                0x9C => sh!(op16!(), x, y),
+                0x9E => sh!(op16!(), y, x),
+                0x9B => { sp = a & x; sh!(op16!(), y, sp) }
+                0xBB => { sp &= rd!(abyr!()); lda!(sp); x = sp }
+
+                0x02 | 0x12 | 0x22 | 0x32 | 0x42 | 0x52 | 0x62 | 0x72 | 0x92 | 0xB2 | 0xD2 | 0xF2 => {
+                    self.halted = true; // and stays on the JAM
+                    self.halt_pc = pc as u16;
+                    break;
+                }
             }
-            // Anything left is a 1-byte NOP.
-            _ => 2,
         }
+        self.a = a as u8;
+        self.x = x as u8;
+        self.y = y as u8;
+        self.sp = sp as u8;
+        self.pc = pc as u16;
+        self.p = flags!() as u8;
+        self.clock = clk;
+        self.last_opcode = op as u8;
     }
-
-    fn bit_test(&mut self, val: u8) {
-        self.set_flag(FLAG_Z, self.a & val == 0);
-        self.set_flag(FLAG_N, val & 0x80 != 0);
-        self.set_flag(FLAG_V, val & 0x40 != 0);
-    }
-
-    fn asl_mem(&mut self, mode: AddrMode, mem: &mut dyn MemAccess) {
-        let addr = self.resolve_addr(mode, mem);
-        let mut val = mem.read(addr);
-        self.set_flag(FLAG_C, val & 0x80 != 0);
-        val <<= 1;
-        mem.write(addr, val);
-        self.update_nz(val);
-    }
-
-    fn lsr_mem(&mut self, mode: AddrMode, mem: &mut dyn MemAccess) {
-        let addr = self.resolve_addr(mode, mem);
-        let mut val = mem.read(addr);
-        self.set_flag(FLAG_C, val & 0x01 != 0);
-        val >>= 1;
-        mem.write(addr, val);
-        self.update_nz(val);
-    }
-
-    fn rol_mem(&mut self, mode: AddrMode, mem: &mut dyn MemAccess) {
-        let addr = self.resolve_addr(mode, mem);
-        let mut val = mem.read(addr);
-        let carry = if self.get_flag(FLAG_C) { 1 } else { 0 };
-        self.set_flag(FLAG_C, val & 0x80 != 0);
-        val = (val << 1) | carry;
-        mem.write(addr, val);
-        self.update_nz(val);
-    }
-
-    fn ror_mem(&mut self, mode: AddrMode, mem: &mut dyn MemAccess) {
-        let addr = self.resolve_addr(mode, mem);
-        let mut val = mem.read(addr);
-        let carry = if self.get_flag(FLAG_C) { 0x80 } else { 0 };
-        self.set_flag(FLAG_C, val & 0x01 != 0);
-        val = (val >> 1) | carry;
-        mem.write(addr, val);
-        self.update_nz(val);
-    }
-
-    fn inc_mem(&mut self, mode: AddrMode, mem: &mut dyn MemAccess) {
-        let addr = self.resolve_addr(mode, mem);
-        let val = mem.read(addr).wrapping_add(1);
-        mem.write(addr, val);
-        self.update_nz(val);
-    }
-
-    fn dec_mem(&mut self, mode: AddrMode, mem: &mut dyn MemAccess) {
-        let addr = self.resolve_addr(mode, mem);
-        let val = mem.read(addr).wrapping_sub(1);
-        mem.write(addr, val);
-        self.update_nz(val);
-    }
-
-    /// Trigger a non-maskable interrupt
-    #[allow(dead_code)]
-    pub fn nmi(&mut self, mem: &mut dyn MemAccess) {
-        self.push16(mem, self.pc);
-        self.push(mem, (self.p | FLAG_U) & !FLAG_B);
-        self.p |= FLAG_I;
-        let lo = mem.read(0xFFFA) as u16;
-        let hi = mem.read(0xFFFB) as u16;
-        self.pc = (hi << 8) | lo;
-    }
-
-    /// Trigger a maskable interrupt (if I flag clear)
-    pub fn irq(&mut self, mem: &mut dyn MemAccess) {
-        if !self.get_flag(FLAG_I) {
-            self.push16(mem, self.pc);
-            self.push(mem, (self.p | FLAG_U) & !FLAG_B);
-            self.p |= FLAG_I;
-            let lo = mem.read(0xFFFE) as u16;
-            let hi = mem.read(0xFFFF) as u16;
-            self.pc = (hi << 8) | lo;
-        }
-    }
-}
-
-/// Memory access trait — implemented by the C64 system bus
-pub trait MemAccess {
-    fn read(&self, addr: u16) -> u8;
-    fn write(&mut self, addr: u16, val: u8);
 }
