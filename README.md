@@ -68,19 +68,27 @@ What reaches the glass depends on how much of it changes: 13 to 22 pictures a se
 
 ## Importing
 
-Choose "Import a program, disk or ROM" on the menu. The device listens once on TCP port 6464. There is no password, so it listens only while that screen is open; a read may take 5 seconds and the whole file 60.
+Choose "Import a program, disk or ROM" on the menu. The screen shows a six-digit one-time code and the command to run on a computer on the same network. The code is the first line, the name the second:
 
 ```bash
-printf 'mygame.prg\n' | cat - mygame.prg | nc <device-ip> 6464
-printf 'mydisk.d64\n' | cat - mydisk.d64 | nc <device-ip> 6464
-printf 'rom:basic\n'  | cat - basic.rom   | nc <device-ip> 6464   # also rom:kernal, rom:chargen
+(echo 123456; echo game.prg; cat game.prg) | nc ADDRESS 6464
+(echo 123456; echo disk.d64; cat disk.d64) | nc ADDRESS 6464
+(echo 123456; echo rom:basic; cat basic.rom) | nc ADDRESS 6464   # also rom:kernal, rom:chargen
 ```
+
+ADDRESS is the Precursor's: open the shell and type `wlan status`. If your `nc` doesn't end by itself, add `-N`.
+
+Nothing listens until that screen is open. The listener stops after one file, when you cancel, or after two minutes, and three wrong codes end it. A wrong or missing code stores nothing, and the sender is told so. The code only keeps others on the network from putting files here. **It is not encryption**: the code and the file cross the network in plain text.
+
+A disk image or ROM that arrives cut short is refused. A `.prg` doesn't say how long it is, so if the sender's program is stopped in the middle, the first part can look like a whole one.
 
 Names are 1 to 32 characters from `A-Za-z0-9 ._-`. ROM images must be exactly 8192 bytes (BASIC, KERNAL) or 4096 (character ROM). BASIC and KERNAL are used only as a pair. Storing a disk image takes about four seconds.
 
 ## Storage
 
 PDDB dictionaries `c64.games` and `c64.roms`. Beside the imported files, `c64.games` holds keys that begin with `_`: best scores (`_best.`), saved places (`_state`, `_auto`, `_last`), what programs saved to disks (`_disk.`) and settings (`_setup.`, `_look`). Deleting an imported program deletes its keys too.
+
+The storage can't be asked how full it is, and when it runs out of prepared space it stops everything to ask for the names of hidden bases. So the app counts the files that it can see, uses up to 3 MB (1.2 MB on the small storage of an emulator), and refuses an import that doesn't fit before writing any of it. Files in a basis that isn't open can't be counted. An import that the power goes out on is deleted at the next start.
 
 ## Limitations
 
@@ -94,7 +102,7 @@ PDDB dictionaries `c64.games` and `c64.roms`. Beside the imported files, `c64.ga
 
 ## Testing
 
-`cd core && cargo test` runs the tests: every instruction and its time, the chips, timers and collisions, all picture modes, disk and tape images, saved states, and the built-in programs, which are played by the tests. Broken files, damaged saved places and random programs are thrown at it by the thousand, and must never stop it. The Klaus Dormann functional test is not included and has not been run here. To run it: `KLAUS_6502_BIN=/path/6502_functional_test.bin cargo test -- --ignored`.
+`cd core && cargo test` runs the tests: every instruction and its time, the chips, timers and collisions, all picture modes, disk and tape images, saved states, and the built-in programs, which are played by the tests. Broken files, damaged saved places and random programs are thrown at it by the thousand, and must never stop it. Importing is tested over real local connections: right, wrong and missing codes, dropped connections, files that are too big. The Klaus Dormann functional test is not included and has not been run here. To run it: `KLAUS_6502_BIN=/path/6502_functional_test.bin cargo test -- --ignored`.
 
 `cargo run --release --example shots` takes pictures of a program on a computer.
 
@@ -116,7 +124,8 @@ core/src/tones.rs, paint.rs                          16 colours to one bit, and 
 core/src/state.rs, lz.rs, vault.rs                   saved places, packed and stored safely
 core/src/rom_stub.rs                                 original stand-in font and start screen
 core/src/programs.rs, core/programs/                 the built-in programs, their source and assembler
-src/main.rs, app.rs, import.rs                       GAM shell, screens, TCP import thread
+core/src/xfer.rs, room.rs                            receiving a file with a code, how much may be stored
+src/main.rs, app.rs, import.rs, space.rs             GAM shell, screens, import thread, storage count
 capture.py                                           Renode capture sequence (not yet run)
 ```
 

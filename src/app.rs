@@ -1,6 +1,8 @@
 //! Screens, input, storage and drawing for the C64 shell. Emulation lives in
 //! `c64-core`; this file never touches CPU or chip state except through `Machine`.
 
+use std::cell::Cell;
+
 use c64_core::disk::{Disk, DiskError, Entry};
 use c64_core::joystick::Feel;
 use c64_core::keyboard::{function_key, EXTRA_KEYS};
@@ -9,8 +11,10 @@ use c64_core::memory::joy;
 use c64_core::paint::Painter;
 use c64_core::prg::{file_kind, FileKind, Import};
 use c64_core::programs::{Builtin, BUILTINS, MENU};
+use c64_core::room;
 use c64_core::tones::Style;
 use c64_core::vault::{self, Shelf};
+use c64_core::xfer::{MAX_ATTEMPTS, TIMEOUT_SECS};
 use gam::menu::{PixelColor, Point};
 use gam::GlyphStyle;
 use precursor_appkit::keys::Key;
@@ -79,7 +83,10 @@ enum Pause {
     Leave,
 }
 
+const NO_ROOM: &str = "Storage may be full: delete a program.";
 const SLOTS: usize = 4;
+/// Names the import that is being written.
+const HALF: &str = "_import";
 /// The graphics server ignores a redraw that comes less than 33 ms after one.
 const PICTURE_MS: u64 = 34;
 /// Without a picture for this long, one is painted even if the program is late.
@@ -174,14 +181,26 @@ struct Shown {
     status: String,
 }
 
-/// The PDDB as a place for `vault`.
-struct Kept<'a>(&'a Store);
+/// The PDDB as a place for `vault`, with the pages that may still be used.
+struct Kept<'a>(&'a Store, &'a Cell<usize>);
 
 impl Shelf for Kept<'_> {
     fn read(&self, key: &str) -> Option<Vec<u8>> { self.0.read_bytes(key).ok().flatten() }
 
     fn write(&self, key: &str, data: &[u8]) -> bool {
-        self.0.write_bytes(key, data).map_err(|e| log::error!("couldn't write {}: {:?}", key, e)).is_ok()
+        // Tiny ones share a page, and there is always one.
+        let pages = if data.len() < 256 { 0 } else { room::pages(data.len()) };
+        if pages > self.1.get() {
+            log::warn!("no room for {}: {} pages of {}", key, pages, self.1.get());
+            return false;
+        }
+        let done = self.0.write_bytes(key, data);
+        if let Err(e) = &done {
+            log::error!("couldn't write {}: {:?}", key, e);
+            self.0.delete(key).ok(); // not half of it
+        }
+        self.1.set(self.1.get().saturating_sub(pages));
+        done.is_ok()
     }
 
     fn delete(&self, key: &str) { self.0.delete(key).ok(); }
@@ -199,6 +218,9 @@ pub struct App {
     /// The selection in the overlay.
     over: ListState,
     visible_rows: usize,
+    /// Pages of storage left for this app, as last counted.
+    left: Cell<usize>,
+    count: Option<fn() -> Option<usize>>,
     /// The list on the screen, if that is what's on it.
     on_screen: Option<Shown>,
     game_list: Vec<String>,
@@ -257,6 +279,8 @@ impl App {
             list: ListState::default(),
             over: ListState::default(),
             visible_rows: 6,
+            left: Cell::new(usize::MAX),
+            count: None,
             on_screen: None,
             game_list: Vec::new(),
             status: String::new(),
@@ -284,12 +308,28 @@ impl App {
             foreground: true,
             over_shown: false,
         };
-        if let Some([style, tall]) = vault::load(&Kept(&app.games), "_look").as_deref() {
+        if let Some([style, tall]) = vault::load(&app.shelf(), "_look").as_deref() {
             (app.style, app.tall) = (Style::from_index(*style), *tall != 0);
         }
+        app.clear_half_import();
         app.reload();
         app
     }
+
+    /// How to count the pages of storage that this app may still use.
+    #[allow(dead_code)]
+    pub fn count_with(&mut self, count: fn() -> Option<usize>) {
+        self.count = Some(count);
+        self.count_room();
+    }
+
+    fn count_room(&self) {
+        if let Some(n) = self.count.and_then(|count| count()) {
+            self.left.set(n);
+        }
+    }
+
+    fn shelf(&self) -> Kept<'_> { Kept(&self.games, &self.left) }
 
     /// Say that memory is short, so disk images are refused instead of failing.
     #[allow(dead_code)]
@@ -319,7 +359,7 @@ impl App {
         self.deleting = None;
         let (b, k, _) = self.load_roms();
         self.has_roms = b.is_some_and(|b| b.len() == 8192) && k.is_some_and(|k| k.len() == 8192);
-        self.last = vault::load(&Kept(&self.games), "_last").and_then(|b| self.item_of(&b));
+        self.last = vault::load(&self.shelf(), "_last").and_then(|b| self.item_of(&b));
         let n = self.menu_len();
         self.list.clamp(n, self.visible_rows);
         if self.mode == Mode::Menu {
@@ -450,21 +490,22 @@ impl App {
     }
 
     fn save_setup(&self) {
-        vault::save(&Kept(&self.games), &format!("_setup.{}", self.tag(self.running)), &self.setup.to_bytes());
+        vault::save(&self.shelf(), &format!("_setup.{}", self.tag(self.running)), &self.setup.to_bytes());
     }
 
-    fn save_look(&self) { vault::save(&Kept(&self.games), "_look", &[self.style as u8, self.tall as u8]); }
+    fn save_look(&self) { vault::save(&self.shelf(), "_look", &[self.style as u8, self.tall as u8]); }
 
     fn seconds(&self) -> u32 { self.played + self.machine.as_ref().map_or(0, |m| (m.frames / 50) as u32) }
 
     /// Keep the machine as it is: slot 0 to 3, or the one that goes on by itself.
     fn save_state(&mut self, slot: Option<usize>) -> bool {
+        self.count_room();
         let seconds = self.seconds();
         let Some(m) = self.machine.as_mut() else { return false };
         let mut data = seconds.to_le_bytes().to_vec();
         data.extend(m.save_state());
         let tag = self.tag(self.running);
-        let shelf = Kept(&self.games);
+        let shelf = self.shelf();
         match slot {
             Some(n) => {
                 let done = vault::save(&shelf, &format!("_state{n}.{tag}"), &data);
@@ -481,7 +522,7 @@ impl App {
     fn load_state(&mut self, slot: Option<usize>) -> Result<(), String> {
         let key = slot.map_or("_auto".to_string(), |n| format!("_state{n}.{}", self.tag(self.running)));
         let gone = || "The saved game couldn't be read.".to_string();
-        let data = vault::load(&Kept(&self.games), &key).ok_or_else(gone)?;
+        let data = vault::load(&self.shelf(), &key).ok_or_else(gone)?;
         let (seconds, state) = data.split_at_checked(4).ok_or_else(gone)?;
         let m = self.machine.as_mut().ok_or_else(gone)?;
         m.load_state(state)?;
@@ -497,6 +538,8 @@ impl App {
         }
         if self.save_state(None) {
             self.last = Some(self.running);
+        } else {
+            self.status = format!("Your place wasn't kept. {NO_ROOM}");
         }
     }
 
@@ -520,7 +563,7 @@ impl App {
         let now: Vec<u8> = (0..at.len).map(|n| m.peek(at.at + n as u16)).collect();
         if at.valid(&now) {
             let key = Self::best_key(&BUILTINS[i]);
-            let (shelf, spare) = (Kept(&self.games), format!("{key}~"));
+            let (shelf, spare) = (self.shelf(), format!("{key}~"));
             if shelf.write(&spare, &now) && shelf.write(&key, &now) {
                 shelf.delete(&spare);
             }
@@ -533,8 +576,8 @@ impl App {
         let Some(d) = self.machine.as_mut().and_then(|m| m.disk.as_mut()) else { return };
         if d.take_dirty() {
             let changes = d.changes();
-            if !vault::save(&Kept(&self.games), &format!("_disk.{}", self.tag(self.running)), &changes) {
-                self.status = "The disk couldn't be saved.".into();
+            if !vault::save(&self.shelf(), &format!("_disk.{}", self.tag(self.running)), &changes) {
+                self.status = format!("What was saved to the disk isn't kept. {NO_ROOM}");
             }
         }
     }
@@ -560,7 +603,7 @@ impl App {
         self.played = 0;
         let name = self.name(item).unwrap_or_default().to_string();
         let own = if let Item::Builtin(i) = item { BUILTINS[i].feel } else { Feel::Hold };
-        let stored = vault::load(&Kept(&self.games), &format!("_setup.{}", self.tag(item)));
+        let stored = vault::load(&self.shelf(), &format!("_setup.{}", self.tag(item)));
         self.setup = stored.and_then(|b| Setup::from_bytes(&b)).unwrap_or(Setup::new(own));
         let mut machine = self.new_machine(matches!(item, Item::Builtin(_)));
         let data = match item {
@@ -582,7 +625,7 @@ impl App {
             }
             match Disk::open(data.take().unwrap_or_default()) {
                 Ok(mut d) => {
-                    if let Some(c) = vault::load(&Kept(&self.games), &format!("_disk.{}", self.tag(item))) {
+                    if let Some(c) = vault::load(&self.shelf(), &format!("_disk.{}", self.tag(item))) {
                         d.apply(&c);
                     }
                     machine.disk = Some(d);
@@ -714,7 +757,7 @@ impl App {
         let tag = self.tag(Item::Imported(i));
         let done = self.games.delete(&name);
         if done.is_ok() {
-            let shelf = Kept(&self.games);
+            let shelf = self.shelf();
             for k in ["_setup", "_disk"].into_iter().map(String::from).chain((0..SLOTS).map(|n| format!("_state{n}"))) {
                 vault::delete(&shelf, &format!("{k}.{tag}"));
             }
@@ -760,12 +803,12 @@ impl App {
     // ---- running ---------------------------------------------------------------
 
     fn stop_running(&mut self) {
+        self.status.clear();
         self.keep_disk();
         self.autosave();
         self.mode = Mode::Menu;
         self.overlay = Overlay::None;
         self.machine = None; // frees the ~100 KB of machine state, and the disk
-        self.status.clear();
         self.list.selected = self.menu().iter().position(|&i| i == self.running).unwrap_or(0);
         self.list.clamp(self.menu_len(), self.visible_rows);
     }
@@ -1026,7 +1069,7 @@ impl App {
                         self.status = if self.save_state(Some(i)) {
                             format!("Saved in place {}.", i + 1)
                         } else {
-                            "It couldn't be saved. What was there before is still there.".into()
+                            format!("Not saved. What was there before is still there. {NO_ROOM}")
                         };
                         self.overlay = Overlay::Pause;
                         self.over = ListState::default();
@@ -1132,35 +1175,60 @@ impl App {
             return; // user cancelled; discard
         }
         self.mode = Mode::Menu;
-        match result {
-            Err(e) => self.fail("Nothing was imported".into(), e),
-            Ok(Import::Game { name, file }) => match self.games.write_bytes(&name, &file) {
-                Ok(()) => {
-                    self.reload();
-                    if let Some(i) = self.game_list.iter().position(|g| *g == name) {
-                        // Another disk of the same name: old changes don't belong to it.
-                        vault::delete(&Kept(&self.games), &format!("_disk.{}", self.tag(Item::Imported(i))));
-                        self.list.selected = self.menu().iter().position(|&m| m == Item::Imported(i)).unwrap_or(0);
-                        self.list.clamp(self.menu_len(), self.visible_rows);
-                    }
-                    self.status = format!("Imported {name}, {} bytes. ⏎ runs it.", file.len());
-                }
-                Err(e) => {
-                    log::error!("import save failed: {:?}", e);
-                    self.fail("Nothing was imported".into(), format!("{name} couldn't be saved."));
-                }
-            },
-            Ok(Import::Rom { kind, data }) => match self.roms.write_bytes(kind.key(), &data) {
-                Ok(()) => {
-                    self.reload();
-                    self.status = format!("Stored {}. {}", kind.key(), self.rom_summary());
-                }
-                Err(e) => {
-                    log::error!("rom save failed: {:?}", e);
-                    self.fail("Nothing was imported".into(), "The ROM couldn't be saved.".into());
-                }
-            },
+        let done = match result {
+            Err(e) => Err(e),
+            Ok(Import::Game { name, file }) => self.store_import(false, &name, &file),
+            Ok(Import::Rom { kind, data }) => self.store_import(true, kind.key(), &data),
+        };
+        if let Err(e) = done {
+            self.fail("Nothing was imported".into(), e);
         }
+    }
+
+    /// Store what arrived: all of it or nothing.
+    fn store_import(&mut self, rom: bool, name: &str, data: &[u8]) -> Result<(), String> {
+        self.count_room();
+        if !room::fits(data.len(), self.left.get()) {
+            return Err(room::full(name, data.len(), self.left.get()));
+        }
+        self.screen.clear();
+        let top = self.screen.header("Import");
+        let text = format!("{name} is here. Storing it…");
+        self.screen.para(top + 8, self.screen.size().y, GlyphStyle::Regular, &text);
+        self.screen.flush();
+        let store = if rom { &self.roms } else { &self.games };
+        // A note of what is being written, for `clear_half_import`.
+        let mut note = vec![rom as u8];
+        note.extend_from_slice(name.as_bytes());
+        let ok = self.shelf().write(HALF, &note) && Kept(store, &self.left).write(name, data);
+        self.shelf().delete(HALF);
+        self.count_room();
+        if !ok {
+            return Err(format!("{name} couldn't be stored. Storage may be full: delete a program first."));
+        }
+        self.reload();
+        if rom {
+            self.status = format!("Stored {name}. {}", self.rom_summary());
+        } else if let Some(i) = self.game_list.iter().position(|g| g == name) {
+            // Another disk of the same name: old changes don't belong to it.
+            vault::delete(&self.shelf(), &format!("_disk.{}", self.tag(Item::Imported(i))));
+            self.list.selected = self.menu().iter().position(|&m| m == Item::Imported(i)).unwrap_or(0);
+            self.list.clamp(self.menu_len(), self.visible_rows);
+            self.status = format!("Imported {name}, {} bytes. ⏎ runs it.", data.len());
+        }
+        Ok(())
+    }
+
+    /// An import that the power went out on is deleted.
+    fn clear_half_import(&self) {
+        let Some(note) = self.shelf().read(HALF) else { return };
+        if let Some((rom, name)) = note.split_first() {
+            let store = if *rom != 0 { &self.roms } else { &self.games };
+            if let Ok(name) = std::str::from_utf8(name) {
+                store.delete(name).ok();
+            }
+        }
+        self.shelf().delete(HALF);
     }
 
     // ---- input -----------------------------------------------------------------
@@ -1360,19 +1428,35 @@ impl App {
     }
 
     fn draw_importing(&mut self) {
+        let Some((code, wrong)) = self.importer.waiting() else { return };
         self.screen.clear();
         let top = self.screen.header("Import");
-        let bottom = self.screen.footer("Backspace cancels");
-        let text = format!(
-            "Waiting for a file on TCP port {}.\n\nFrom a computer on the same network:\n\
-             printf 'name.prg\\n' | cat - game.prg | nc <device-ip> {}\n\n\
-             Programs: .prg and .p00. Disks: .d64. Tape archives: .t64. You pick from their programs here.\n\n\
-             ROMs: use the name rom:basic, rom:kernal or rom:chargen (exactly 8192, 8192 and 4096 bytes).\n\n\
-             The file has to arrive within 60 seconds.",
-            import::PORT,
-            import::PORT
+        let bottom = self.screen.footer("Backspace: cancel and stop listening");
+        let (s, port) = (&self.screen, import::PORT);
+        let y = s.para(top, bottom, GlyphStyle::Small, "One-time code:");
+        let y = s.para(y, bottom, GlyphStyle::ExtraLarge, &code);
+        let y = s.para(y, bottom, GlyphStyle::Small, "On a computer on the same network:");
+        let command = format!("(echo {code}; echo game.prg; cat game.prg) | nc ADDRESS {port}");
+        let y = s.para(y, bottom, GlyphStyle::Monospace, &command);
+        let y = s.para(
+            y,
+            bottom,
+            GlyphStyle::Small,
+            &format!(
+                "ADDRESS is this Precursor's: open the shell and type wlan status. The second echo is the name \
+                 it gets here.\n\nPrograms: .prg and .p00. Disks: .d64. Tape archives: .t64. You pick from their \
+                 programs here.\n\nROMs: use the name rom:basic, rom:kernal or rom:chargen (exactly 8192, 8192 and \
+                 4096 bytes).\n\nWaits up to {} minutes. Not encrypted: the code and the file cross the network in \
+                 plain text.",
+                TIMEOUT_SECS / 60
+            ),
         );
-        self.screen.para(top, bottom, GlyphStyle::Small, &text);
+        if wrong > 0 {
+            let left = MAX_ATTEMPTS.saturating_sub(wrong);
+            let tries = if left == 1 { "try" } else { "tries" };
+            let text = format!("A wrong code came. Nothing was stored. {left} {tries} left.");
+            s.para(y + 6, bottom, GlyphStyle::Regular, &text);
+        }
         self.screen.flush();
     }
 

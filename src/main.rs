@@ -7,9 +7,10 @@
 
 mod app;
 mod import;
+mod space;
 
 use num_traits::{FromPrimitive, ToPrimitive};
-use precursor_appkit::{app as kit, keys, pump, store};
+use precursor_appkit::{app as kit, keys, pump, rng, store};
 
 /// xous-names server name. Any unique string; NOT the GAM app name.
 const SERVER_NAME: &str = "_C64 Emulator_";
@@ -21,7 +22,7 @@ pub(crate) enum AppOp {
     FocusChange,
     /// Frame pump tick (blocking scalar).
     Frame,
-    /// The import thread has a result.
+    /// The import thread has a result, or a wrong code came.
     ImportDone,
     BasisChanged,
     Quit,
@@ -77,9 +78,11 @@ fn main() -> ! {
     let roms = store::Store::open("c64.roms");
     store::watch_bases(xous::connect(sid).unwrap(), AppOp::BasisChanged.to_usize().unwrap());
     let pump = pump::Pump::spawn(xous::connect(sid).unwrap(), AppOp::Frame.to_usize().unwrap(), FRAME_MS);
-    let importer = import::Importer::new(xous::connect(sid).unwrap(), AppOp::ImportDone.to_usize().unwrap());
+    let importer = import::Importer::new(xous::connect(sid).unwrap(), AppOp::ImportDone.to_usize().unwrap())
+        .with(rng::Trng::new(&xns).ok(), roomy);
 
     let mut app = app::App::new(reg.screen, games, roms, importer);
+    app.count_with(|| space::pages_left(&["c64.games", "c64.roms"]));
     if !roomy {
         app.short_of_memory();
     }

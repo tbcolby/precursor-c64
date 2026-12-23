@@ -6,6 +6,7 @@
 //! * [`keyboard`], [`joystick`]: a C64's inputs from a keyboard without releases
 //! * [`machine`]: frame loop, boot, PRG launch, saved states
 //! * [`disk`], [`prg`]: .d64 and .t64 images, .prg parsing and the TCP import format
+//! * [`xfer`], [`room`]: receiving a file from the network, and how much may be stored
 //! * [`vault`]: saves that survive being interrupted
 //! * [`programs`]: the built-in programs
 //! * [`rom_stub`], [`kernal`]: original stand-ins for the font and the KERNAL
@@ -24,10 +25,12 @@ pub mod paint;
 pub mod prg;
 pub mod programs;
 pub mod rom_stub;
+pub mod room;
 pub mod sid;
 pub mod state;
 pub mod tones;
 pub mod vault;
 pub mod vic;
+pub mod xfer;
 
 pub use machine::{Machine, RomSet};
