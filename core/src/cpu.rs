@@ -342,7 +342,7 @@ impl Cpu {
                 }
                 0x6C => {
                     let t = arg16!(); // the high byte comes from the same page
-                    pc = rd!(t) | rd!(t & 0xFF00 | t + 1 & 0xFF) << 8;
+                    pc = rd!(t) | rd!(t & 0xFF00 | (t + 1) & 0xFF) << 8;
                 }
                 0x20 => {
                     let t = op16!();
@@ -432,11 +432,11 @@ impl Cpu {
                         c = a >> 6 & 1;
                     } else {
                         if (t & 0x0F) + (t & 1) > 5 {
-                            a = a & 0xF0 | a + 6 & 0x0F;
+                            a = a & 0xF0 | (a + 6) & 0x0F;
                         }
                         c = ((t & 0xF0) + (t & 0x10) > 0x50) as u32;
                         if c != 0 {
-                            a = a + 0x60 & 0xFF;
+                            a = (a + 0x60) & 0xFF;
                         }
                     }
                 }

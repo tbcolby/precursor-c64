@@ -391,7 +391,7 @@ impl Machine {
     fn scan_keys(&mut self) {
         let k = self.bus.keys;
         let shift = k[1] & 0x80 == 0 || k[6] & 0x10 == 0;
-        *self.ram(0x28D) = shift as u8 | (k[7] & 0x20 == 0) as u8 * 2 | (k[7] & 4 == 0) as u8 * 4;
+        *self.ram(0x28D) = shift as u8 | ((k[7] & 0x20 == 0) as u8 * 2) | ((k[7] & 4 == 0) as u8 * 4);
         let modifiers = [0, 0x80, 0, 0, 0, 0, 0x10, 0x24];
         let down = (0..64usize).rev().find(|i| k[i / 8] & 1 << (i % 8) == 0 && modifiers[i / 8] & 1 << (i % 8) == 0);
         let code = down.unwrap_or(64) as u8;

@@ -20,9 +20,9 @@ const LINE_AT: i32 = 14;
 
 /// The picture: 40 columns with 8 pixels of border left and right, 25 rows
 /// with 12 lines above and below. The rest of the border isn't shown.
-pub const WIDTH: usize = 336;
+pub const ROW_BYTES: usize = 1 + 40 + 1;
+pub const WIDTH: usize = ROW_BYTES * 8;
 pub const HEIGHT: usize = 224;
-pub const ROW_BYTES: usize = WIDTH / 8;
 pub const FB_LEN: usize = ROW_BYTES * HEIGHT;
 /// Raster line of the first row, and rows and columns of border.
 const FIRST_LINE: i32 = 39;
@@ -294,7 +294,7 @@ impl Vic {
             self.rc = 0;
             let m = self.at((self.registers[0x18] as usize & 0xF0) << 6);
             for i in 0..40 {
-                let vc = self.vc_base + i & 0x3FF;
+                let vc = (self.vc_base + i) & 0x3FF;
                 self.matrix[i] = mem[m + vc];
                 self.colors[i] = self.color_ram[vc];
             }
@@ -333,7 +333,7 @@ impl Vic {
 
         if self.display {
             if self.rc == 7 {
-                self.vc_base = self.vc_base + 40 & 0x3FF;
+                self.vc_base = (self.vc_base + 40) & 0x3FF;
                 self.display = false;
             } else {
                 self.rc += 1;
@@ -385,7 +385,7 @@ impl Vic {
         let mut before = 0u32;
         for i in 0..40 {
             let g = if bmm {
-                let a = base & 0x2000 | (self.vc_base + i & 0x3FF) << 3 | self.rc;
+                let a = base & 0x2000 | ((self.vc_base + i) & 0x3FF) << 3 | self.rc;
                 mem[self.at(if ecm { a & 0x39FF } else { a })]
             } else {
                 let c = self.matrix[i] as usize & if ecm { 0x3F } else { 0xFF };
@@ -485,7 +485,7 @@ impl Vic {
                 let mut last = (0u16, (0u8, 0u8));
                 last.1 = { let (a, b) = self.tones.pair(0, 0); (p(a), p(b)) };
                 for (i, (o, (&m, _))) in cells.enumerate() {
-                    let g = mem[self.at(base | (vc + i & 0x3FF) << 3)];
+                    let g = mem[self.at(base | ((vc + i) & 0x3FF) << 3)];
                     if m as u16 != last.0 {
                         let (a, b) = self.tones.pair(m >> 4, m & 15);
                         last = (m as u16, (p(a), p(b)));
@@ -497,7 +497,7 @@ impl Vic {
             let own: [u8; 16] = core::array::from_fn(|c| p(self.tones.tone(c as u8)));
             let p0 = own[r[0x21] as usize & 15];
             for (i, (o, (&m, &c))) in cells.enumerate() {
-                let g = mem[self.at(base | (vc + i & 0x3FF) << 3)];
+                let g = mem[self.at(base | ((vc + i) & 0x3FF) << 3)];
                 let (h, l) = pairs(g);
                 *o = h & (l & own[c as usize & 15] | !l & own[m as usize & 15]) | !h & (l & own[m as usize >> 4] | !l & p0);
             }

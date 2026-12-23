@@ -279,9 +279,9 @@ impl Cia {
         let t = &mut self.tod;
         let mut carry;
         (t[0], carry) = bcd_inc(t[0], 0x10);
-        for i in 1..3 {
+        for part in &mut t[1..3] {
             if carry {
-                (t[i], carry) = bcd_inc(t[i], 0x60);
+                (*part, carry) = bcd_inc(*part, 0x60);
             }
         }
         if carry {

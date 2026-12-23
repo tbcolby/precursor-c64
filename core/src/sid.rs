@@ -2,6 +2,10 @@
 //! and envelope 3 (used for random numbers and timing), and the paddle inputs.
 //! Not modelled: hard sync and ring modulation of voice 3 by voice 2.
 
+/// The two registers that show what the third voice is doing.
+const OSC3: u8 = 27;
+const ENV3: u8 = 28;
+
 /// Cycles per envelope step for each of the 16 rates.
 const RATE: [i32; 16] = [9, 32, 63, 95, 149, 220, 267, 313, 392, 977, 1954, 3126, 3907, 11720, 19532, 31251];
 
@@ -51,11 +55,11 @@ impl Sid {
     pub fn read(&mut self, reg: u8, now: i32) -> u8 {
         match reg & 31 {
             0x19 | 0x1A => 0xFF, // no paddles
-            0x1B => {
+            OSC3 => {
                 self.sync(now);
                 self.osc3()
             }
-            0x1C => {
+            ENV3 => {
                 self.sync(now);
                 self.env
             }
