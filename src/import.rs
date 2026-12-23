@@ -68,7 +68,7 @@ impl Importer {
             xous::send_message(cid, Message::new_scalar(op, 0, 0, 0, 0)).ok();
         });
         if listener.is_err() {
-            return fail("There isn't enough memory to listen. Restarting the Precursor may help.");
+            fail("There isn't enough memory to listen. Restarting the Precursor may help.");
         }
     }
 
