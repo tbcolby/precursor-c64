@@ -6,6 +6,7 @@
 //! * [`keyboard`], [`joystick`]: a C64's inputs from a keyboard without releases
 //! * [`machine`]: frame loop, boot, PRG launch, saved states
 //! * [`disk`], [`prg`]: .d64 and .t64 images, .prg parsing and the TCP import format
+//! * [`files`]: files opened by programs, read and written byte by byte
 //! * [`xfer`], [`room`]: receiving a file from the network, and how much may be stored
 //! * [`vault`]: saves that survive being interrupted
 //! * [`programs`]: the built-in programs
@@ -15,6 +16,7 @@
 pub mod cia;
 pub mod cpu;
 pub mod disk;
+pub mod files;
 pub mod joystick;
 pub mod kernal;
 pub mod keyboard;

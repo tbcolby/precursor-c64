@@ -113,6 +113,48 @@ impl<'a> Prg<'a> {
         }
         (digits > 0).then_some(value as u16)
     }
+
+    /// A BASIC program that only sets a few bytes and then starts machine code:
+    /// nothing but `POKE n,n` and `REM` before a `SYS n`. The bytes to set, and
+    /// where to start.
+    pub fn loader(&self) -> Option<(Vec<(u16, u8)>, u16)> {
+        const MOST_LINES: usize = 64;
+        if self.load != 0x0801 {
+            return None;
+        }
+        let (mut pokes, mut at) = (Vec::new(), 0);
+        for _ in 0..MOST_LINES {
+            // Where the next line is, its number, then tokens up to a zero.
+            let line = self.data.get(at + 4..)?;
+            let next = u16::from_le_bytes([self.data[at], self.data[at + 1]]);
+            let end = line.iter().take(256).position(|&c| c == 0)?;
+            for s in line[..end].split(|&c| c == b':') {
+                let s = s.trim_ascii();
+                let Some((&token, rest)) = s.split_first() else { continue };
+                match token {
+                    0x8F => break, // REM
+                    0x97 => {
+                        let comma = rest.iter().position(|&c| c == b',')?;
+                        pokes.push((number(&rest[..comma])?, number(&rest[comma + 1..])?.try_into().ok()?));
+                    }
+                    0x9E => return Some((pokes, number(rest)?)),
+                    _ => return None,
+                }
+            }
+            at = (next as usize).checked_sub(0x0801).filter(|&n| n > at)?;
+        }
+        None
+    }
+}
+
+/// Digits of BASIC, spaces ignored.
+fn number(s: &[u8]) -> Option<u16> {
+    let digits: Vec<u8> = s.iter().copied().filter(|&c| c != b' ').collect();
+    // `parse` would take a sign.
+    if !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    core::str::from_utf8(&digits).ok()?.parse().ok()
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -241,6 +283,37 @@ mod tests {
         v.extend_from_slice(addr.as_bytes());
         v.extend_from_slice(&[0, 0, 0]);
         v
+    }
+
+    #[test]
+    fn small_basic_loaders_are_understood() {
+        fn basic(lines: &[&[u8]]) -> Vec<u8> {
+            let mut v = vec![1, 8];
+            for (i, l) in lines.iter().enumerate() {
+                let next = 0x0801 + v.len() - 2 + 4 + l.len() + 1;
+                v.extend_from_slice(&(next as u16).to_le_bytes());
+                v.extend_from_slice(&[i as u8, 0]);
+                v.extend_from_slice(l);
+                v.push(0);
+            }
+            v.extend_from_slice(&[0, 0]);
+            v
+        }
+        let read = |lines: &[&[u8]]| Prg::parse(&basic(lines)).unwrap().loader();
+        assert_eq!(read(&[b"\x97 2075,8", b"\x9E 2076"]), Some((vec![(2075, 8)], 2076)));
+        assert_eq!(read(&[b"\x8F HI:\x99", b"\x9753280,0: \x97 53281 , 0:\x9E 20 61"]), Some((vec![(53280, 0), (53281, 0)], 2061)));
+        for no in [&b"\x99\"HI\""[..], b"\x97 1,300", b"\x97 1", b"\x9E A", b"\x9E", b"\x9E 70000", b"\x9E+5", b""] {
+            assert_eq!(read(&[no]), None, "{no:?}");
+        }
+        // Lines that point at themselves, or cut short.
+        let mut b = basic(&[b"\x97 1,1", b"\x9E 2061"]);
+        for n in 0..b.len() {
+            if let Ok(p) = Prg::parse(&b[..n]) {
+                p.loader();
+            }
+        }
+        (b[2], b[3]) = (1, 8);
+        assert_eq!(Prg::parse(&b).unwrap().loader(), None);
     }
 
     #[test]

@@ -269,7 +269,12 @@ impl Disk {
 
     /// Find a file as `LOAD "name",8` would. `*` alone is the last file
     /// loaded, or the first on the disk.
-    pub fn find(&mut self, name: &[u8]) -> Result<Vec<u8>, DiskError> {
+    pub fn find(&mut self, name: &[u8]) -> Result<Vec<u8>, DiskError> { self.look(name, true) }
+
+    /// The same for a file of any kind.
+    pub fn find_any(&mut self, name: &[u8]) -> Result<Vec<u8>, DiskError> { self.look(name, false) }
+
+    fn look(&mut self, name: &[u8], program: bool) -> Result<Vec<u8>, DiskError> {
         // "0:NAME" and "NAME,P,R" are the drive's longer forms.
         let name = match name.iter().position(|&c| c == b':') {
             Some(i) => &name[i + 1..],
@@ -283,7 +288,7 @@ impl Disk {
             (Some(l), b"*") => l.clone().into(),
             _ => name.into(),
         };
-        let e = self.entries().into_iter().find(|e| e.is_program() && matches(&name, &e.name)).ok_or(DiskError::NotFound)?;
+        let e = self.entries().into_iter().find(|e| (e.is_program() || !program) && matches(&name, &e.name)).ok_or(DiskError::NotFound)?;
         let file = self.read(&e)?;
         self.last = Some(e.name);
         Ok(file)
@@ -372,18 +377,21 @@ impl Disk {
 
     /// Save a program. `@:NAME` replaces an older one. The image is left as it
     /// was if anything goes wrong.
-    pub fn write(&mut self, name: &[u8], file: &[u8]) -> Result<(), DiskError> {
+    pub fn write(&mut self, name: &[u8], file: &[u8]) -> Result<(), DiskError> { self.write_as(name, 2, file) }
+
+    /// Save a file of this kind, see [`Entry::kind`].
+    pub fn write_as(&mut self, name: &[u8], kind: u8, file: &[u8]) -> Result<(), DiskError> {
         if self.tape {
             return Err(DiskError::ReadOnly);
         }
         let mut new = self.clone();
-        new.write_file(name, file)?;
+        new.write_file(name, kind, file)?;
         *self = new;
         self.dirty = true;
         Ok(())
     }
 
-    fn write_file(&mut self, name: &[u8], file: &[u8]) -> Result<(), DiskError> {
+    fn write_file(&mut self, name: &[u8], kind: u8, file: &[u8]) -> Result<(), DiskError> {
         let replace = name.first() == Some(&b'@');
         let name = name.iter().position(|&c| c == b':').map_or(name, |i| &name[i + 1..]);
         let name = &name[..name.len().min(16)];
@@ -442,11 +450,34 @@ impl Disk {
         let d = self.sector_mut(t, s).ok_or(DiskError::Damaged)?;
         let e = &mut d[i * 32 + 2..i * 32 + 32];
         e.fill(0);
-        e[0] = 0x82;
+        e[0] = 0x80 | kind & 7;
         (e[1], e[2]) = first;
         e[3..19].fill(0xA0);
         e[3..3 + name.len()].copy_from_slice(name);
         e[28..30].copy_from_slice(&blocks.to_le_bytes());
+        Ok(())
+    }
+
+    /// Delete the files that match.
+    pub fn scratch(&mut self, pattern: &[u8]) -> Result<(), DiskError> {
+        if self.tape {
+            return Err(DiskError::ReadOnly);
+        }
+        for e in self.entries().iter().filter(|e| matches(pattern, &e.name)) {
+            let mut slot = None;
+            self.each_slot(|at, i, s| {
+                if s[2] != 0 && (s[3] as u32, s[4] as u16) == e.at {
+                    slot = Some((at, i));
+                }
+                slot.is_none()
+            });
+            let Some(((t, s), i)) = slot else { continue };
+            self.release(e);
+            if let Some(d) = self.sector_mut(t, s) {
+                d[i * 32 + 2] = 0;
+            }
+            self.dirty = true;
+        }
         Ok(())
     }
 

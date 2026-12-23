@@ -3,6 +3,7 @@
 
 use crate::cpu::Cpu;
 use crate::disk::Disk;
+use crate::files::Files;
 use crate::joystick::Joystick;
 use crate::kernal::STOP;
 use crate::keyboard::{self, Edge, KeyQueue, Stroke};
@@ -73,6 +74,7 @@ pub struct Machine {
     /// The port the program seems to read, worked out from time to time.
     guess: Option<usize>,
     pub disk: Option<Disk>,
+    pub(crate) files: Files,
     pub mode: RomMode,
     /// Where the real KERNAL's LOAD and SAVE go on.
     pub(crate) original: (u16, u16),
@@ -128,6 +130,7 @@ impl Machine {
             restore_frames: 0,
             guess: None,
             disk: None,
+            files: Files::default(),
             mode,
             original,
             frames: 0,
@@ -157,6 +160,7 @@ impl Machine {
         }
         self.bus.vic.color_ram.fill(0);
         self.frames = 0;
+        self.files = Files::default();
         self.reset();
     }
 
@@ -325,9 +329,14 @@ impl Machine {
     ///   output vector if the program put its own address there to start itself.
     /// * No ROMs, plain BASIC program: refused (`NeedsBasicRom`).
     pub fn launch_prg(&mut self, file: &[u8]) -> Result<Launched, LaunchError> {
+        use crate::cpu::MemAccess;
         let prg = Prg::parse(file).map_err(LaunchError::Prg)?;
         let basic = prg.load == 0x0801;
         let sys = prg.sys_target();
+        let (pokes, sys) = match prg.loader() {
+            Some((pokes, target)) if sys.is_none() => (pokes, Some(target)),
+            _ => (Vec::new(), sys),
+        };
         if self.mode == RomMode::Stub && basic && sys.is_none() {
             return Err(LaunchError::NeedsBasicRom);
         }
@@ -342,6 +351,9 @@ impl Machine {
             self.type_into_buffer(b"RUN\r");
             Start::Run
         } else {
+            for (a, v) in pokes {
+                self.bus.write(a, v, self.cpu.clock);
+            }
             let covers = |a: usize| (at..prg.end() as usize - 1).contains(&a);
             let hooked = covers(0x326).then(|| u16::from_le_bytes([self.bus.ram[0x326], self.bus.ram[0x327]]));
             let target = sys.or(hooked).unwrap_or(prg.load);

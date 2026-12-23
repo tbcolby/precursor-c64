@@ -8,6 +8,7 @@
 //! device 8 can be a disk image.
 
 use crate::disk::DiskError;
+use crate::files;
 use crate::machine::{Machine, RomMode};
 use crate::rom_stub::{ascii_to_petscii_screen, petscii_to_screen, IDLE, LINES};
 
@@ -219,6 +220,18 @@ impl Machine {
                 self.stub_start();
                 return true;
             }
+            0xFFCF | 0xF157 | 0xFFE4 | 0xF13E if self.files.reading() => {
+                let (b, status) = self.files.read();
+                self.cpu.clock += 60;
+                *self.ram(0x90) = status;
+                self.answer(b);
+                self.flag(C, false);
+            }
+            0xFFD2 | 0xF1CA if self.files.writing() => {
+                self.files.write(self.cpu.a);
+                self.cpu.clock += 60;
+                self.flag(C, false);
+            }
             // Waits for a key without holding up interrupts.
             0xFFCF | 0xF157 => {
                 self.scan_if_masked();
@@ -295,12 +308,33 @@ impl Machine {
                 *self.ram(0xB7) = self.cpu.a;
                 self.set_word(0xBB, u16::from_le_bytes([self.cpu.x, self.cpu.y]));
             }
-            // Files other than by LOAD and SAVE: there is no such device.
-            0xFFC0 | 0xF34A | 0xFFC6 | 0xF20E | 0xFFC9 | 0xF250 => {
-                self.answer(5);
-                self.flag(C, true);
+            0xFFC0 | 0xF34A => {
+                let name = self.file_name();
+                let (number, device, secondary) = (self.bus.ram[0xB8], self.bus.ram[0xBA], self.bus.ram[0xB9]);
+                *self.ram(0x90) = 0;
+                let done = match &mut self.disk {
+                    Some(d) if device >= 8 => self.files.open(d, number, secondary, &name),
+                    _ => Err(files::NO_DEVICE),
+                };
+                self.file_done(done);
             }
-            0xFFC3 | 0xF291 | 0xFFCC | 0xF333 | 0xFFE7 | 0xF32F | 0xFF90 | 0xFFA2 => self.flag(C, false),
+            0xFFC6 | 0xF20E | 0xFFC9 | 0xF250 => {
+                let done = self.files.select(self.cpu.x, matches!(pc, 0xFFC9 | 0xF250));
+                self.file_done(done);
+            }
+            0xFFC3 | 0xF291 => {
+                self.files.close(self.disk.as_mut(), self.cpu.a);
+                self.file_done(Ok(()));
+            }
+            0xFFCC | 0xF333 => {
+                self.files.deselect(self.disk.as_mut());
+                self.file_done(Ok(()));
+            }
+            0xFFE7 | 0xF32F => {
+                self.files.close_all(self.disk.as_mut());
+                self.file_done(Ok(()));
+            }
+            0xFF90 | 0xFFA2 => self.flag(C, false),
             0xFFED => (self.cpu.x, self.cpu.y) = (40, 25),
             0xFFF0 | 0xE50A => {
                 if self.cpu.p & C == 0 {
@@ -313,6 +347,15 @@ impl Machine {
         }
         self.rts();
         true
+    }
+
+    /// After a file routine: how it went, and how many are open.
+    fn file_done(&mut self, done: Result<(), u8>) {
+        *self.ram(0x98) = self.files.count();
+        if let Err(e) = done {
+            self.answer(e);
+        }
+        self.flag(C, done.is_err());
     }
 
     fn vectors(&mut self) {
