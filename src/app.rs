@@ -1401,6 +1401,15 @@ impl App {
         }
     }
 
+    /// Show a page that then stays. The graphics server drops a redraw that
+    /// comes too soon after another, and the status bar's may have come while the
+    /// page was half drawn: so ask again when that time is over.
+    fn flush_page(&self) {
+        self.screen.flush();
+        self.clock.sleep_ms(PICTURE_MS as usize).ok();
+        self.screen.flush();
+    }
+
     fn draw_list(&mut self, title: &str, hint: &str, labels: Vec<String>, list: ListState, note: String) {
         let new = Shown { title: title.into(), labels, list, note, status: self.status.clone() };
         let bottom = self.screen.size().y - self.screen.line_height(GlyphStyle::Small) - 6;
@@ -1439,7 +1448,7 @@ impl App {
                 self.screen.para(bottom - 2 * lh, bottom, GlyphStyle::Small, &new.status);
             }
         }
-        self.screen.flush();
+        self.flush_page();
         self.on_screen = Some(new);
     }
 
@@ -1471,7 +1480,7 @@ impl App {
         let top = self.screen.header(&self.notice.0);
         let bottom = self.screen.footer("⏎ back to the menu");
         self.screen.para(top + 8, bottom, GlyphStyle::Regular, &self.notice.1);
-        self.screen.flush();
+        self.flush_page();
     }
 
     fn draw_credits(&mut self) {
@@ -1499,7 +1508,7 @@ impl App {
             text += MIT;
             self.screen.para(y, bottom, GlyphStyle::Small, &text);
         }
-        self.screen.flush();
+        self.flush_page();
     }
 
     /// Why nothing more will happen, if the program has stopped.
@@ -1597,7 +1606,7 @@ impl App {
             let text = format!("A wrong code came. Nothing was stored. {left} {tries} left.");
             s.para(y + 6, bottom, GlyphStyle::Regular, &text);
         }
-        self.screen.flush();
+        self.flush_page();
     }
 
     /// Everything around the running program, and its picture.
@@ -1613,7 +1622,7 @@ impl App {
         self.paint();
         self.over_shown = self.ending().is_some();
         self.draw_info(true);
-        self.screen.flush();
+        self.flush_page();
         self.go_on();
         self.shown = self.then;
         self.pending = false;
