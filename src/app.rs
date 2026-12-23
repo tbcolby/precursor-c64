@@ -82,8 +82,10 @@ enum Pause {
 const SLOTS: usize = 4;
 /// The graphics server ignores a redraw that comes less than 33 ms after one.
 const PICTURE_MS: u64 = 34;
+/// Without a picture for this long, one is painted even if the program is late.
+const LONGEST_WAIT_MS: u64 = 700;
 /// How far the C64 may fall behind before it runs slower instead.
-const MOST_OWED_US: u64 = 200_000;
+const MOST_OWED_US: u64 = 400_000;
 /// Longest time to spend emulating before looking for keys again.
 const MOST_WORK_MS: u64 = 120;
 
@@ -822,7 +824,7 @@ impl App {
         self.then = now;
         self.show(now);
         // Paint the next picture so that it is ready when it may be shown.
-        let draw = !self.pending && now + self.painting >= self.shown + PICTURE_MS;
+        let mut draw = !self.pending && now + self.painting >= self.shown + PICTURE_MS;
         let Some(m) = self.machine.as_mut() else { return };
         if self.warp {
             self.owed = 0;
@@ -840,10 +842,12 @@ impl App {
             }
             for i in 1..=frames {
                 let late = self.clock.elapsed_ms() - now >= MOST_WORK_MS;
+                // A picture that takes long to paint waits until the program has
+                // caught up, but not for ever.
+                draw &= !late || i == frames || now >= self.shown + LONGEST_WAIT_MS;
                 m.run_frame(draw && (i == frames || late));
                 self.owed -= FRAME_US as u64;
                 if late {
-                    self.owed = 0;
                     break;
                 }
             }
@@ -938,7 +942,12 @@ impl App {
                 let mut v: Vec<String> = self
                     .files()
                     .iter()
-                    .map(|e| format!("{}  ({} blocks)", if e.name.is_empty() { "no name".into() } else { e.label() }, e.blocks))
+                    .map(|e| format!(
+                        "{}  ({} block{})",
+                        if e.name.is_empty() { "no name".into() } else { e.label() },
+                        e.blocks,
+                        if e.blocks == 1 { "" } else { "s" }
+                    ))
                     .collect();
                 if self.has_roms {
                     v.push("BASIC with the disk in the drive".into());
