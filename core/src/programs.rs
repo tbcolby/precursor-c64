@@ -1,7 +1,12 @@
 //! The programs that come with the app: original, tested, and built from
 //! `core/programs/build.py`.
 
-use crate::joystick::Feel;
+use std::borrow::Cow;
+
+use crate::disk::Disk;
+use crate::joystick::{Feel, FIRE};
+use crate::lz;
+use crate::tones::Style;
 
 pub struct Builtin {
     pub name: &'static str,
@@ -14,6 +19,61 @@ pub struct Builtin {
     pub port: Option<usize>,
     /// The best guess of a stick's feel for it.
     pub feel: Feel,
+    /// A game by somebody else: whose, and what it needs.
+    pub by: Option<&'static By>,
+}
+
+/// Somebody else's game. It is in the app as its makers released it, packed.
+pub struct By {
+    pub author: &'static str,
+    pub copyright: &'static str,
+    pub licence: Licence,
+    pub web: &'static str,
+    /// Keys that the arrows are, up, down, left and right, when they aren't a joystick.
+    pub arrows: Option<[char; 4]>,
+    /// The name it has on its disk, if it wants one to save to.
+    pub disk: Option<&'static [u8]>,
+    pub style: Style,
+    /// Frames that a tap on fire lasts.
+    pub fire: u16,
+    /// Frames it spends unpacking itself before there is anything to see.
+    pub unpacks: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Licence {
+    Mit,
+    Unlicense,
+}
+
+impl Licence {
+    pub fn name(self) -> &'static str {
+        match self {
+            Licence::Mit => "MIT licence",
+            Licence::Unlicense => "Unlicense, public domain",
+        }
+    }
+}
+
+/// The licence texts, without the copyright lines that [`By`] has.
+pub const MIT: &str = "Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.";
+
+/// No program is larger.
+const MOST: usize = 0x1_0000;
+
+impl Builtin {
+    /// The file as it would be loaded from a disk.
+    pub fn file(&self) -> Cow<'static, [u8]> {
+        match self.by {
+            Some(_) => lz::expand(self.prg, MOST).unwrap_or_default().into(),
+            None => self.prg.into(),
+        }
+    }
+
+    /// A disk with the game on it, for a game that saves to its disk.
+    pub fn disk(&self, file: &[u8]) -> Option<Disk> { Disk::with(self.name.as_bytes(), self.by?.disk?, file) }
+
+    pub fn style(&self) -> Style { self.by.map_or(Style::Lines, |b| b.style) }
 }
 
 /// A best score in a program's memory, one digit a byte.
@@ -33,6 +93,8 @@ impl Best {
 
 /// The order of the programs on the menu. Their numbers never change.
 pub const MENU: &[usize] = &[4, 5, 0, 6, 2, 1, 3];
+/// The same for the games by others.
+pub const GAMES: &[usize] = &[8, 7, 12, 9, 10, 11];
 
 pub static BUILTINS: &[Builtin] = &[
     Builtin {
@@ -43,6 +105,7 @@ pub static BUILTINS: &[Builtin] = &[
         best: Some(Best { at: 0x02A8, len: 2 }),
         port: None,
         feel: Feel::Hold,
+        by: None,
     },
     Builtin {
         name: "Maze",
@@ -52,6 +115,7 @@ pub static BUILTINS: &[Builtin] = &[
         best: None,
         port: None,
         feel: Feel::Hold,
+        by: None,
     },
     Builtin {
         name: "Plasma",
@@ -61,6 +125,7 @@ pub static BUILTINS: &[Builtin] = &[
         best: None,
         port: None,
         feel: Feel::Hold,
+        by: None,
     },
     Builtin {
         name: "Rain",
@@ -70,6 +135,7 @@ pub static BUILTINS: &[Builtin] = &[
         best: None,
         port: None,
         feel: Feel::Hold,
+        by: None,
     },
     Builtin {
         name: "Rooftops",
@@ -79,6 +145,7 @@ pub static BUILTINS: &[Builtin] = &[
         best: Some(Best { at: 0x02A8, len: 5 }),
         port: Some(1),
         feel: Feel::Tap,
+        by: None,
     },
     Builtin {
         name: "Swarm",
@@ -88,6 +155,7 @@ pub static BUILTINS: &[Builtin] = &[
         best: Some(Best { at: 0x02A8, len: 5 }),
         port: Some(1),
         feel: Feel::Stay,
+        by: None,
     },
     Builtin {
         name: "Raster show",
@@ -97,6 +165,127 @@ pub static BUILTINS: &[Builtin] = &[
         best: None,
         port: None,
         feel: Feel::Hold,
+        by: None,
+    },
+    Builtin {
+        name: "Dreadcastle",
+        about: "A vampire's night out. There are three chalices to find in each place, and the sun is on its way.",
+        keys: "Space or Enter starts. Left and right walk, up jumps, Space strikes",
+        prg: include_bytes!("../games/dreadcastle.lz"),
+        best: None,
+        port: Some(1),
+        feel: Feel::Hold,
+        by: Some(&By {
+            author: "Eric A. Norton",
+            copyright: "Copyright (c) 2026 Eric A. Norton",
+            licence: Licence::Mit,
+            web: "github.com/codeEbooks/Dreadcastle_C64",
+            arrows: None,
+            disk: None,
+            style: Style::Dots,
+            fire: FIRE,
+            unpacks: 0,
+        }),
+    },
+    Builtin {
+        name: "Gladsheim",
+        about: "A role playing game: four heroes, a dying world tree, towns, crypts and turn by turn fights.",
+        keys: "n starts, l loads. Arrows walk, e enters, v saves, ? has more keys",
+        prg: include_bytes!("../games/gladsheim.lz"),
+        best: None,
+        port: None,
+        feel: Feel::Hold,
+        by: Some(&By {
+            author: "troydtaylor",
+            copyright: "Copyright (c) 2026 troydtaylor",
+            licence: Licence::Mit,
+            web: "github.com/troydtaylor/gladsheim",
+            arrows: Some(['w', 's', 'a', 'd']),
+            disk: Some(b"GLADSHEIM"),
+            style: Style::Dots,
+            fire: FIRE,
+            unpacks: 315,
+        }),
+    },
+    Builtin {
+        name: "Quattro",
+        about: "Falling pieces. Fill a line and it goes. Pick a level from 0 to 9 first.",
+        keys: "Left and right move, up and z turn, hold down or Space to drop",
+        prg: include_bytes!("../games/quattro.lz"),
+        best: None,
+        port: None,
+        feel: Feel::Hold,
+        by: Some(&By {
+            author: "Jacopo Lorenzetti",
+            copyright: "Copyright (c) 2026 Jacopo Lorenzetti",
+            licence: Licence::Mit,
+            web: "github.com/jlorenzetti/quattro",
+            arrows: Some(['x', ' ', 'a', 'd']),
+            disk: None,
+            style: Style::Lines,
+            fire: FIRE,
+            unpacks: 0,
+        }),
+    },
+    Builtin {
+        name: "2048",
+        about: "Slide the tiles. Two of the same become one of twice as much. How far do you get?",
+        keys: "F1 starts. Arrows slide, u takes back",
+        prg: include_bytes!("../games/2048.lz"),
+        best: None,
+        port: None,
+        feel: Feel::Hold,
+        by: Some(&By {
+            author: "Martin Grap",
+            copyright: "Copyright (c) 2025 Martin Grap",
+            licence: Licence::Mit,
+            web: "github.com/rmsk2/c64_2048",
+            arrows: Some(['w', 's', 'a', 'd']),
+            disk: Some(b"T2048"),
+            style: Style::Lines,
+            fire: FIRE,
+            unpacks: 0,
+        }),
+    },
+    Builtin {
+        name: "Teleporter",
+        about: "You are the teleporter. Remember the path you are shown, then repeat it before the traveller comes apart.",
+        keys: "Space goes on. Arrows, one press for each part of the path",
+        prg: include_bytes!("../games/teleporter.lz"),
+        best: None,
+        port: Some(1),
+        feel: Feel::Tap,
+        by: Some(&By {
+            author: "zeha/drwuro",
+            copyright: "Written by zeha/drwuro, 2020",
+            licence: Licence::Unlicense,
+            web: "github.com/drwuro/teleporter64",
+            arrows: None,
+            disk: None,
+            style: Style::Lines,
+            fire: FIRE,
+            unpacks: 0,
+        }),
+    },
+    Builtin {
+        name: "T-Rex 64",
+        about: "Run through the desert. Jump over what stands in the way, duck under what flies.",
+        keys: "Space jumps, down ducks. F2 turns the music into effects",
+        prg: include_bytes!("../games/trex.lz"),
+        best: None,
+        port: Some(1),
+        feel: Feel::Tap,
+        by: Some(&By {
+            author: "Maciej Malecki",
+            copyright: "Copyright (c) 2021 Maciej Malecki",
+            licence: Licence::Mit,
+            web: "github.com/maciejmalecki/trex64",
+            arrows: None,
+            disk: None,
+            style: Style::Lines,
+            fire: 12, // a short tap is a hop that clears nothing
+            unpacks: 255,
+        }),
     },
 ];
 
@@ -108,7 +297,7 @@ mod tests {
     fn start(name: &str) -> Machine {
         let b = BUILTINS.iter().find(|b| b.name == name).unwrap();
         let mut m = Machine::new();
-        m.launch_prg(b.prg).unwrap();
+        m.launch_prg(&b.file()).unwrap();
         m
     }
 
@@ -132,7 +321,7 @@ mod tests {
 
     #[test]
     fn every_program_draws_and_keeps_going() {
-        for b in BUILTINS {
+        for b in MENU.iter().map(|&i| &BUILTINS[i]) {
             let mut m = start(b.name);
             wait(&mut m, 500);
             m.press_char(' ');
@@ -271,7 +460,7 @@ mod tests {
 
     #[test]
     fn the_menu_has_every_program_once() {
-        let mut m = MENU.to_vec();
+        let mut m = [MENU, GAMES].concat();
         m.sort();
         assert_eq!(m, (0..BUILTINS.len()).collect::<Vec<_>>());
     }
@@ -376,6 +565,194 @@ mod tests {
             for top in [130, 159, 188] {
                 let most = (top..top + 24).map(|l| lit(l - 39)).max().unwrap();
                 assert!(most > 8 * 13, "row at {top}: {most}");
+            }
+        }
+    }
+
+    /// A game by others as the app starts it.
+    fn game(name: &str) -> Machine {
+        let b = GAMES.iter().map(|&i| &BUILTINS[i]).find(|b| b.name == name).unwrap();
+        let file = b.file();
+        let mut m = Machine::new();
+        m.disk = b.disk(&file);
+        assert_eq!(m.disk.is_some(), b.by.unwrap().disk.is_some());
+        m.launch_prg(&file).unwrap();
+        m.port = b.port;
+        m.joystick.feel = b.feel;
+        m.joystick.fire = b.by.unwrap().fire;
+        m.bus.vic.set_style(b.style());
+        m
+    }
+
+    fn typed(m: &mut Machine, keys: &str) {
+        for c in keys.chars() {
+            m.press_char(c);
+            wait(m, 10);
+        }
+    }
+
+    fn pushed(m: &mut Machine, what: u8, frames: u32) {
+        for i in 0..frames {
+            if i % 3 == 0 {
+                (0..5).filter(|b| what >> b & 1 != 0).for_each(|b| m.push_stick(1 << b));
+            }
+            m.frame();
+        }
+    }
+
+    #[test]
+    fn packed_games_are_what_their_makers_released() {
+        for (name, file) in [
+            ("Dreadcastle", &include_bytes!("../games/dreadcastle.prg")[..]),
+            ("Gladsheim", include_bytes!("../games/gladsheim.prg")),
+            ("Quattro", include_bytes!("../games/quattro.prg")),
+            ("2048", include_bytes!("../games/2048.prg")),
+            ("Teleporter", include_bytes!("../games/teleporter.prg")),
+            ("T-Rex 64", include_bytes!("../games/trex.prg")),
+        ] {
+            let b = BUILTINS.iter().find(|b| b.name == name).unwrap();
+            assert!(b.file() == file, "{name}: run the pack example");
+        }
+        let text = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(text(include_str!("../games/quattro.LICENSE")).ends_with(&text(MIT)));
+    }
+
+    #[test]
+    fn dreadcastle_starts_and_the_player_walks() {
+        use crate::memory::joy::{FIRE, LEFT};
+        let mut m = game("Dreadcastle");
+        wait(&mut m, 400);
+        m.push_stick(FIRE);
+        wait(&mut m, 100);
+        m.push_stick(FIRE);
+        wait(&mut m, 200);
+        let x = m.peek(0xD000);
+        pushed(&mut m, LEFT, 30);
+        assert!(m.peek(0xD000) < x, "{x} {}", m.peek(0xD000));
+        assert_eq!(m.halt_reason(), None);
+    }
+
+    #[test]
+    fn gladsheim_saves_to_its_disk_and_loads_from_it() {
+        // Text on its bitmap can't be read here, so pictures are compared.
+        let mut m = game("Gladsheim");
+        wait(&mut m, 300);
+        typed(&mut m, "n");
+        wait(&mut m, 60);
+        for _ in 0..13 {
+            typed(&mut m, "\r");
+        }
+        wait(&mut m, 100);
+        let start = m.framebuffer().to_vec();
+        typed(&mut m, "w");
+        wait(&mut m, 60);
+        assert!(m.framebuffer() != &start[..], "walks");
+        typed(&mut m, "v");
+        wait(&mut m, 100);
+        let changes = m.disk.as_ref().unwrap().changes();
+        assert!((258..20_000).contains(&changes.len()), "saved: {}", changes.len());
+        let mut again = game("Gladsheim");
+        assert!(again.disk.as_mut().unwrap().apply(&changes));
+        wait(&mut again, 300);
+        let title = again.framebuffer().to_vec();
+        typed(&mut again, "l");
+        wait(&mut again, 150);
+        let differ = again.framebuffer().iter().zip(&title).filter(|(a, b)| a != b).count();
+        assert!(differ > 2000, "the map is there: {differ}");
+        assert_eq!((m.halt_reason(), again.halt_reason()), (None, None));
+    }
+
+    #[test]
+    fn quattro_drops_pieces() {
+        let mut m = game("Quattro");
+        wait(&mut m, 200);
+        typed(&mut m, " ");
+        wait(&mut m, 50);
+        typed(&mut m, "0\r");
+        wait(&mut m, 100);
+        assert!((0..25).any(|y| row(&m, y).contains("SCORE 000000")));
+        let empty = lit(&m);
+        for _ in 0..12 {
+            typed(&mut m, "ad z x ");
+            wait(&mut m, 60);
+        }
+        // A piece is 256 pixels.
+        assert!(lit(&m) > empty + 700, "pieces pile up: {empty} {}", lit(&m));
+        assert_eq!(m.halt_reason(), None);
+    }
+
+    #[test]
+    fn game_2048_slides_and_counts() {
+        let mut m = game("2048");
+        wait(&mut m, 50);
+        m.press_function(1);
+        wait(&mut m, 50);
+        let before = m.framebuffer().to_vec();
+        for _ in 0..10 {
+            typed(&mut m, "asd");
+        }
+        assert!(m.framebuffer() != &before[..]);
+        assert_eq!(m.halt_reason(), None);
+    }
+
+    #[test]
+    fn teleporter_shows_a_path() {
+        use crate::memory::joy::FIRE;
+        let mut m = game("Teleporter");
+        wait(&mut m, 200);
+        for _ in 0..4 {
+            m.push_stick(FIRE);
+            wait(&mut m, 60);
+        }
+        let path = lit(&m);
+        wait(&mut m, 120);
+        let hidden = lit(&m);
+        assert!(hidden + 300 < path, "the path is hidden again");
+        wait(&mut m, 60);
+        assert!(lit(&m) > hidden + 100, "too late: it says so");
+        assert_eq!(m.halt_reason(), None);
+    }
+
+    #[test]
+    fn t_rex_runs_and_jumps() {
+        use crate::memory::joy::FIRE;
+        let mut m = game("T-Rex 64");
+        wait(&mut m, 400);
+        m.push_stick(FIRE);
+        wait(&mut m, 100);
+        m.push_stick(FIRE);
+        wait(&mut m, 60);
+        let before = m.framebuffer().to_vec();
+        let y = m.peek(0xD001);
+        m.push_stick(FIRE);
+        let top = (0..30).map(|_| { m.frame(); m.peek(0xD001) }).min().unwrap();
+        assert!(m.framebuffer() != &before[..], "the desert moves");
+        assert!(top + 30 < y, "jumps: {y} {top}");
+    }
+
+    /// No program here makes `calm` hold anything back, played or watched.
+    #[test]
+    fn nothing_here_flashes() {
+        for i in MENU.iter().chain(GAMES) {
+            let b = &BUILTINS[*i];
+            let mut m = if b.by.is_some() { game(b.name) } else { start(b.name) };
+            m.port = b.port;
+            let mut calm = crate::calm::Calm::new();
+            let mut seed = 77u32;
+            for f in 0..4000u64 {
+                m.frame();
+                if f % 2 == 0 {
+                    assert!(calm.allow(m.framebuffer(), f * 20), "{} at {f}", b.name);
+                }
+                if f > 200 && f % 9 == 0 {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    match b.port {
+                        Some(_) => m.push_stick(1 << (seed % 5)),
+                        None => drop(m.press_char(['w', 'a', 's', 'd', ' ', '\r', 'n'][seed as usize % 7])),
+                    }
+                }
             }
         }
     }

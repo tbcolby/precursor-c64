@@ -6,8 +6,8 @@
 //! screen is painted with rectangles: a grey area of lines is a few long
 //! rectangles, one of dots is thousands of small ones.
 //!
-//! Text gets a contrast guard: its paper is kept near black or near white, and
-//! the letters are solid.
+//! Text gets a contrast guard: its paper is black or near white, and the letters
+//! are solid.
 
 /// Brightness of the colours, after Pepto's measurements (0 to 32).
 pub const LUMA: [u8; 16] = [0, 32, 10, 20, 12, 16, 8, 24, 12, 8, 16, 10, 15, 24, 15, 20];
@@ -82,10 +82,11 @@ impl Tones {
         if self.style == Style::Solid { if t >= 4 { 8 } else { 0 } } else { t }
     }
 
-    /// The tone behind text: never near the middle.
+    /// The tone behind text: black for the darker half of the colours, near white
+    /// for the others.
     pub fn paper(&self, c: u8) -> u8 {
         match self.tone(c) {
-            t @ 0..=4 => t.min(2).saturating_sub(1),
+            0..=4 => 0,
             t => t.max(7),
         }
     }
@@ -97,9 +98,8 @@ impl Tones {
         let paper = self.paper(bg);
         if fg == bg {
             paper
-        } else if paper <= 4 {
-            // Something darker than a dark paper can only be black on its lines.
-            if LUMA[fg as usize] < LUMA[bg as usize] && paper > 0 { 0 } else { 8 }
+        } else if paper == 0 {
+            8 // also for a darker colour: there is nothing below black
         } else if LUMA[fg as usize] > LUMA[bg as usize] && paper < 8 {
             8
         } else {

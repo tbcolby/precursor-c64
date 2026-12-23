@@ -6,6 +6,7 @@
 //! * [`keyboard`], [`joystick`]: a C64's inputs from a keyboard without releases
 //! * [`machine`]: frame loop, boot, PRG launch, saved states
 //! * [`disk`], [`prg`]: .d64 and .t64 images, .prg parsing and the TCP import format
+//! * [`calm`]: holds back pictures that would flash
 //! * [`files`]: files opened by programs, read and written byte by byte
 //! * [`xfer`], [`room`]: receiving a file from the network, and how much may be stored
 //! * [`vault`]: saves that survive being interrupted
@@ -13,6 +14,7 @@
 //! * [`rom_stub`], [`kernal`]: original stand-ins for the font and the KERNAL
 //!   (no Commodore ROMs inside)
 
+pub mod calm;
 pub mod cia;
 pub mod cpu;
 pub mod disk;

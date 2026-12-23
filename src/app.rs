@@ -4,13 +4,14 @@
 use std::cell::Cell;
 
 use c64_core::disk::{Disk, DiskError, Entry};
-use c64_core::joystick::Feel;
+use c64_core::joystick::{Feel, FIRE};
+use c64_core::calm::Calm;
 use c64_core::keyboard::{function_key, EXTRA_KEYS};
 use c64_core::machine::{LaunchError, Machine, RomMode, RomSet, Start, FRAME_US, HEIGHT, WIDTH};
 use c64_core::memory::joy;
 use c64_core::paint::Painter;
 use c64_core::prg::{file_kind, FileKind, Import};
-use c64_core::programs::{Builtin, BUILTINS, MENU};
+use c64_core::programs::{Builtin, By, Licence, BUILTINS, GAMES, MENU, MIT};
 use c64_core::room;
 use c64_core::tones::Style;
 use c64_core::vault::{self, Shelf};
@@ -37,6 +38,8 @@ enum Mode {
     Importing,
     /// Something went wrong: `notice` says what.
     Notice,
+    /// Who made the games by others, and their licences.
+    Credits,
 }
 
 /// A list on top of the menu or of a running program, which then waits.
@@ -62,6 +65,10 @@ enum Item {
     Prompt,
     /// Go on with what was running last.
     Continue,
+    /// To the games by others, who made them, and back.
+    Games,
+    Credits,
+    Back,
 }
 
 /// A line of the pause menu.
@@ -85,6 +92,12 @@ enum Pause {
 
 const NO_ROOM: &str = "Storage may be full: delete a program.";
 const SLOTS: usize = 4;
+/// How the greys are stored. The first was "lines" once, which most programs still get.
+const LOOKS: [Option<Style>; 4] = [None, Some(Style::Solid), Some(Style::Dots), Some(Style::Lines)];
+/// Pages of the credits.
+const CREDITS: usize = 2;
+/// This many programs at the start of the menu are games.
+const OWN_GAMES: usize = 3;
 /// Names the import that is being written.
 const HALF: &str = "_import";
 /// The graphics server ignores a redraw that comes less than 33 ms after one.
@@ -245,11 +258,19 @@ pub struct App {
     warp: bool,
     /// Seconds played before the machine's own count.
     played: u32,
-    style: Style,
+    /// Greys as the user wants them, or None for what suits the program.
+    style: Option<Style>,
     tall: bool,
+    /// The menu shows the games by others.
+    games_open: bool,
+    /// Page of the credits.
+    page: usize,
+    calm: Calm,
     /// False if there wasn't memory for disk images.
     roomy: bool,
     painter: Painter,
+    /// Frames to run at once, while a game unpacks itself.
+    hurry: u32,
     /// C64 time still to be run, in microseconds, and when that was worked out.
     owed: u64,
     then: u64,
@@ -296,10 +317,14 @@ impl App {
             stick: Stick::Keys,
             warp: false,
             played: 0,
-            style: Style::Lines,
+            style: None,
             tall: false,
+            games_open: false,
+            page: 0,
+            calm: Calm::new(),
             roomy: true,
             painter: Painter::new(),
+            hurry: 0,
             owed: 0,
             then: 0,
             shown: 0,
@@ -309,7 +334,7 @@ impl App {
             over_shown: false,
         };
         if let Some([style, tall]) = vault::load(&app.shelf(), "_look").as_deref() {
-            (app.style, app.tall) = (Style::from_index(*style), *tall != 0);
+            (app.style, app.tall) = (LOOKS.get(*style as usize).copied().flatten(), *tall != 0);
         }
         app.clear_half_import();
         app.reload();
@@ -386,15 +411,21 @@ impl App {
 
     fn menu(&self) -> Vec<Item> {
         let mut v = Vec::new();
+        if self.games_open {
+            v.extend(GAMES.iter().map(|&i| Item::Builtin(i)));
+            v.extend([Item::Credits, Item::Back]);
+            return v;
+        }
         v.extend(self.last.map(|_| Item::Continue));
         v.extend(MENU.iter().map(|&i| Item::Builtin(i)));
+        v.insert(v.len() - MENU.len() + OWN_GAMES, Item::Games);
         v.extend((0..self.game_list.len()).map(Item::Imported));
         v.push(Item::Import);
         v.push(Item::Prompt);
         v
     }
 
-    fn menu_len(&self) -> usize { self.last.is_some() as usize + MENU.len() + self.game_list.len() + 2 }
+    fn menu_len(&self) -> usize { self.menu().len() }
 
     fn item(&self, i: usize) -> Item { self.menu().get(i).copied().unwrap_or(Item::Import) }
 
@@ -414,6 +445,9 @@ impl App {
             .into_iter()
             .map(|i| match i {
                 Item::Import => "Import a program, disk or ROM".into(),
+                Item::Games => "Games by others".into(),
+                Item::Credits => "Who made these, and the licences".into(),
+                Item::Back => "Back to the programs".into(),
                 Item::Prompt if !self.has_roms => "Start without a program".into(),
                 Item::Continue => format!("Go on with {}", self.last.and_then(|l| self.name(l)).unwrap_or("the last one")),
                 i => self.name(i).unwrap_or_default().to_string(),
@@ -424,7 +458,16 @@ impl App {
     /// A few words on the selected line.
     fn menu_note(&self) -> String {
         match self.item(self.list.selected) {
-            Item::Builtin(i) => format!("{} {}.", BUILTINS[i].about, BUILTINS[i].keys),
+            Item::Builtin(i) => match BUILTINS[i].by {
+                Some(by) => format!("By {}. {}", by.author, BUILTINS[i].about),
+                None => format!("{} {}.", BUILTINS[i].about, BUILTINS[i].keys),
+            },
+            Item::Games => {
+                let names: Vec<&str> = GAMES.iter().map(|&i| BUILTINS[i].name).collect();
+                format!("New games for the C64 that their makers give away: {}.", names.join(", "))
+            }
+            Item::Credits => "Six games, six makers. Thank you.".into(),
+            Item::Back => String::new(),
             Item::Imported(i) if self.deleting == Some(i) => {
                 format!("Press d again to delete {} and its saved games. Any other key keeps it.", self.game_list[i])
             }
@@ -453,7 +496,6 @@ impl App {
             kernal: k.as_deref(),
             chargen: c.as_deref(),
         }));
-        m.bus.vic.set_style(self.style);
         m
     }
 
@@ -493,7 +535,20 @@ impl App {
         vault::save(&self.shelf(), &format!("_setup.{}", self.tag(self.running)), &self.setup.to_bytes());
     }
 
-    fn save_look(&self) { vault::save(&self.shelf(), "_look", &[self.style as u8, self.tall as u8]); }
+    fn save_look(&self) {
+        let style = LOOKS.iter().position(|&s| s == self.style).unwrap_or(0);
+        vault::save(&self.shelf(), "_look", &[style as u8, self.tall as u8]);
+    }
+
+    /// Who made the running program, if it is a game by somebody else.
+    fn by(&self) -> Option<&'static By> {
+        if let Item::Builtin(i) = self.running { BUILTINS[i].by } else { None }
+    }
+
+    /// The greys that suit the running program.
+    fn own_style(&self) -> Style { if let Item::Builtin(i) = self.running { BUILTINS[i].style() } else { Style::Lines } }
+
+    fn style_now(&self) -> Style { self.style.unwrap_or(self.own_style()) }
 
     fn seconds(&self) -> u32 { self.played + self.machine.as_ref().map_or(0, |m| (m.frames / 50) as u32) }
 
@@ -600,6 +655,7 @@ impl App {
         self.file = None;
         self.running = item;
         self.warp = false;
+        self.hurry = 0;
         self.played = 0;
         let name = self.name(item).unwrap_or_default().to_string();
         let own = if let Item::Builtin(i) = item { BUILTINS[i].feel } else { Feel::Hold };
@@ -607,7 +663,7 @@ impl App {
         self.setup = stored.and_then(|b| Setup::from_bytes(&b)).unwrap_or(Setup::new(own));
         let mut machine = self.new_machine(matches!(item, Item::Builtin(_)));
         let data = match item {
-            Item::Builtin(i) => BUILTINS[i].prg.to_vec(),
+            Item::Builtin(i) => BUILTINS[i].file().into_owned(),
             Item::Imported(_) => match self.games.read_bytes(&name) {
                 Ok(Some(d)) => d,
                 _ => {
@@ -617,6 +673,12 @@ impl App {
             },
             _ => Vec::new(),
         };
+        if let (Item::Builtin(i), true) = (item, self.roomy) {
+            machine.disk = BUILTINS[i].disk(&data);
+            if let (Some(d), Some(c)) = (&mut machine.disk, vault::load(&self.shelf(), &format!("_disk.{}", self.tag(item)))) {
+                d.apply(&c);
+            }
+        }
         let mut data = Some(data);
         if matches!(item, Item::Imported(_)) && data.as_ref().is_some_and(|d| file_kind(d) == FileKind::Disk) {
             if !self.roomy {
@@ -709,6 +771,7 @@ impl App {
             }
         }
         machine.frames = 0;
+        self.hurry = self.by().map_or(0, |b| b.unpacks);
         self.begin();
     }
 
@@ -734,11 +797,14 @@ impl App {
 
     /// Settings that the machine has to know.
     fn apply(&mut self) {
+        let style = self.style_now();
+        let fire = self.by().map_or(FIRE, |b| b.fire);
         let Some(m) = self.machine.as_mut() else { return };
         m.port = self.stick.port();
         m.joystick.feel = self.setup.feel;
+        m.joystick.fire = fire;
         m.joystick.autofire = self.setup.autofire && m.port.is_some();
-        m.bus.vic.set_style(self.style);
+        m.bus.vic.set_style(style);
     }
 
     /// The clock starts again from now.
@@ -788,7 +854,13 @@ impl App {
                 self.status.clear();
                 self.list.step(if key == Key::Up { -1 } else { 1 }, n, self.visible_rows);
             }
+            k if k.is_back() && self.games_open => self.open_games(false),
             k if k.is_back() => return Action::Leave,
+            Key::Enter if item == Item::Games || item == Item::Back => self.open_games(item == Item::Games),
+            Key::Enter if item == Item::Credits => {
+                self.page = 0;
+                self.mode = Mode::Credits;
+            }
             Key::Enter if item == Item::Import => {
                 self.status.clear();
                 self.importer.arm();
@@ -800,6 +872,17 @@ impl App {
         Action::Stay
     }
 
+    /// Between the programs and the games by others.
+    fn open_games(&mut self, open: bool) {
+        self.status.clear();
+        self.games_open = open;
+        self.list = ListState::default();
+        if !open {
+            self.list.selected = self.menu().iter().position(|&i| i == Item::Games).unwrap_or(0);
+            self.list.clamp(self.menu_len(), self.visible_rows);
+        }
+    }
+
     // ---- running ---------------------------------------------------------------
 
     fn stop_running(&mut self) {
@@ -809,11 +892,13 @@ impl App {
         self.mode = Mode::Menu;
         self.overlay = Overlay::None;
         self.machine = None; // frees the ~100 KB of machine state, and the disk
+        self.games_open = self.by().is_some();
         self.list.selected = self.menu().iter().position(|&i| i == self.running).unwrap_or(0);
         self.list.clamp(self.menu_len(), self.visible_rows);
     }
 
     fn key_running(&mut self, key: Key) {
+        let arrows = self.by().and_then(|b| b.arrows).unwrap_or(['\u{2191}', '\u{2193}', '\u{2190}', '\u{2192}']);
         let Some(m) = self.machine.as_mut() else { return };
         // Backspace is the C64's DEL key here, so only F4 leaves this screen.
         let stick = self.stick != Stick::Keys;
@@ -842,10 +927,10 @@ impl App {
             }
             Key::Enter => Ok('\r'),
             Key::Backspace => Ok('\u{8}'),
-            Key::Up => arrow('\u{2191}', joy::UP),
-            Key::Down => arrow('\u{2193}', joy::DOWN),
-            Key::Left => arrow('\u{2190}', joy::LEFT),
-            Key::Right => arrow('\u{2192}', joy::RIGHT),
+            Key::Up => arrow(arrows[0], joy::UP),
+            Key::Down => arrow(arrows[1], joy::DOWN),
+            Key::Left => arrow(arrows[2], joy::LEFT),
+            Key::Right => arrow(arrows[3], joy::RIGHT),
             Key::Char(' ') => arrow(' ', joy::FIRE),
             Key::Char(c) => Ok(c),
         };
@@ -869,6 +954,14 @@ impl App {
         // Paint the next picture so that it is ready when it may be shown.
         let mut draw = !self.pending && now + self.painting >= self.shown + PICTURE_MS;
         let Some(m) = self.machine.as_mut() else { return };
+        if self.hurry > 0 {
+            self.owed = 0;
+            while self.hurry > 0 && self.clock.elapsed_ms() - now < MOST_WORK_MS {
+                m.run_frame(false);
+                self.hurry -= 1;
+            }
+            return;
+        }
         if self.warp {
             self.owed = 0;
             loop {
@@ -912,7 +1005,9 @@ impl App {
                 self.draw_info(true);
             }
             let start = self.clock.elapsed_ms();
-            self.pending = self.paint() || found || over;
+            // A picture that would flash is left out.
+            let calm = self.machine.as_ref().is_some_and(|m| self.calm.allow(m.framebuffer(), start));
+            self.pending = calm && self.paint() || found || over;
             let end = self.clock.elapsed_ms();
             self.painting = (end - start).min(PICTURE_MS);
             if !self.pending {
@@ -939,7 +1034,7 @@ impl App {
             v.extend([Pause::Feel, Pause::Autofire]);
         }
         v.push(Pause::Key);
-        if self.machine.as_ref().is_some_and(|m| m.disk.is_some()) {
+        if self.machine.as_ref().is_some_and(|m| m.disk.is_some()) && self.by().is_none() {
             v.push(Pause::Files);
         }
         v.extend([Pause::Warp, Pause::Picture, Pause::Size, Pause::Reset, Pause::Restart, Pause::Leave]);
@@ -968,7 +1063,7 @@ impl App {
                     Pause::Key => "Press another C64 key".into(),
                     Pause::Files => "Programs on this disk".into(),
                     Pause::Warp => format!("As fast as it can: {}", on(self.warp)),
-                    Pause::Picture => format!("Greys: {}", self.style.name()),
+                    Pause::Picture => format!("Greys: {}", self.style_now().name()),
                     Pause::Size => format!("Picture: {}", if self.tall { "twice as tall" } else { "true shape" }),
                     Pause::Reset => "Reset, memory stays".into(),
                     Pause::Restart => "Start again from the beginning".into(),
@@ -1012,7 +1107,7 @@ impl App {
                     Feel::Stay => "The stick stays pushed until you press another way, or the same way again.",
                 }
                 .into(),
-                Some(Pause::Picture) => match self.style {
+                Some(Pause::Picture) => match self.style_now() {
                     Style::Lines => "Greys are lines. Quick, and good for most games.",
                     Style::Solid => "No greys. The quickest, with the clearest shapes.",
                     Style::Dots => "Greys are dots. The finest picture, but slow when much of it moves.",
@@ -1140,7 +1235,8 @@ impl App {
             }
             Pause::Warp => self.warp = !self.warp,
             Pause::Picture => {
-                self.style = self.style.next();
+                let next = self.style_now().next();
+                self.style = (next != self.own_style()).then_some(next);
                 self.save_look();
             }
             Pause::Size => {
@@ -1175,6 +1271,7 @@ impl App {
             return; // user cancelled; discard
         }
         self.mode = Mode::Menu;
+        self.games_open = false;
         let done = match result {
             Err(e) => Err(e),
             Ok(Import::Game { name, file }) => self.store_import(false, &name, &file),
@@ -1255,6 +1352,12 @@ impl App {
                     self.mode = Mode::Menu;
                 }
             }
+            Mode::Credits => match key {
+                Key::Down | Key::Right | Key::Enter if self.page + 1 < CREDITS => self.page += 1,
+                Key::Up | Key::Left => self.page = self.page.saturating_sub(1),
+                Key::Down | Key::Right => {}
+                _ => self.mode = Mode::Menu,
+            },
             Mode::Importing => {
                 if key.is_back() {
                     self.importer.disarm();
@@ -1289,6 +1392,7 @@ impl App {
             (Overlay::None, Mode::Menu) => self.draw_menu(),
             (Overlay::None, Mode::Importing) => self.draw_importing(),
             (Overlay::None, Mode::Notice) => self.draw_notice(),
+            (Overlay::None, Mode::Credits) => self.draw_credits(),
             (Overlay::None, Mode::Running) if full => self.draw_running(),
             (Overlay::None, Mode::Running) => {}
             _ if full => self.draw_overlay(),
@@ -1340,7 +1444,12 @@ impl App {
 
     fn draw_menu(&mut self) {
         let (labels, note) = (self.menu_labels(), self.menu_note());
-        self.draw_list("Commodore 64", "↑↓ pick · ⏎ run · Backspace leaves", labels, self.list, note);
+        let (title, hint) = if self.games_open {
+            ("Games by others", "↑↓ pick · ⏎ run · Backspace back")
+        } else {
+            ("Commodore 64", "↑↓ pick · ⏎ run · Backspace leaves")
+        };
+        self.draw_list(title, hint, labels, self.list, note);
     }
 
     fn draw_overlay(&mut self) {
@@ -1364,10 +1473,38 @@ impl App {
         self.screen.flush();
     }
 
+    fn draw_credits(&mut self) {
+        self.screen.clear();
+        let top = self.screen.header("Games by others");
+        let hint = if self.page + 1 < CREDITS { "↓ licence · Backspace back" } else { "↑ makers · Backspace back" };
+        let bottom = self.screen.footer(hint);
+        let games = || GAMES.iter().filter_map(|&i| Some((BUILTINS[i].name, BUILTINS[i].by?)));
+        let mut y = top + 2;
+        if self.page == 0 {
+            for (name, by) in games() {
+                y += self.screen.text(y, GlyphStyle::Regular, &format!("{name}, by {}", by.author));
+                y += self.screen.text(y, GlyphStyle::Small, by.web);
+                y += self.screen.text(y, GlyphStyle::Small, by.licence.name()) + 6;
+            }
+            let more = "Unchanged, as their makers released them. T-Rex 64's graphics are by Zuza, Ola and Maciej \
+                        Malecki, its music player by Lasse Oorni. They aren't Commodore's or this app's makers' work.";
+            self.screen.para(y, bottom, GlyphStyle::Small, more);
+        } else {
+            let mut text = String::from("MIT licence\n");
+            for (name, by) in games().filter(|(_, by)| by.licence == Licence::Mit) {
+                text += &format!("{name}: {}\n", by.copyright);
+            }
+            text += "\n";
+            text += MIT;
+            self.screen.para(y, bottom, GlyphStyle::Small, &text);
+        }
+        self.screen.flush();
+    }
+
     /// Why nothing more will happen, if the program has stopped.
     fn ending(&self) -> Option<String> {
         let m = self.machine.as_ref()?;
-        let done = m.finished() && matches!(self.running, Item::Imported(_));
+        let done = m.finished() && (matches!(self.running, Item::Imported(_)) || self.by().is_some());
         m.halt_reason().or_else(|| done.then(|| "The program has finished.".into()))
     }
 
@@ -1384,6 +1521,8 @@ impl App {
     fn draw_stick(&self) {
         let (top, bottom) = self.stick_line();
         let text = match self.stick {
+            // Its keys are already the right ones.
+            Stick::Keys if self.by().is_some() => String::new(),
             Stick::Keys => "F3 makes the arrows a joystick".to_string(),
             s => format!("Arrows: {}. Space fires. F3 changes", s.name()),
         };

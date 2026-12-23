@@ -537,6 +537,16 @@ impl Disk {
         Disk { image, tape: false, changed: Vec::new(), dirty: false, last: None }
     }
 
+    /// A disk with one program on it. Only what is saved after this counts as
+    /// a change.
+    pub fn with(title: &[u8], name: &[u8], file: &[u8]) -> Option<Disk> {
+        let mut d = Disk::blank(title);
+        d.write(name, file).ok()?;
+        d.changed.clear();
+        d.dirty = false;
+        Some(d)
+    }
+
     pub fn image(&self) -> &[u8] { &self.image }
 }
 

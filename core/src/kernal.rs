@@ -498,6 +498,7 @@ impl Machine {
     /// Print one PETSCII character at the cursor.
     fn print(&mut self, c: u8) {
         let (mut row, mut col) = (self.bus.ram[0xD6].min(24) as i32, self.bus.ram[0xD3] as i32 % 40);
+        self.cpu.clock += 700; // about what the real one takes, and some programs rely on it
         let mut put = None;
         match c {
             13 | 141 => {

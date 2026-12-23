@@ -11,8 +11,8 @@ use crate::memory::joy;
 const FIRST_REPEAT: u16 = 27;
 /// Longest time between two repeats of a held key, in frames.
 const REPEAT: u16 = 5;
-/// A tap on fire.
-const FIRE: u16 = 4;
+/// A tap on fire, unless a game wants a longer one.
+pub const FIRE: u16 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feel {
@@ -55,6 +55,8 @@ pub struct Joystick {
     pub feel: Feel,
     /// Fire on and off all the time.
     pub autofire: bool,
+    /// Frames that a tap on fire lasts.
+    pub fire: u16,
     keys: [Held; 5],
     /// Fire was pressed while it was down: let go for a frame first.
     again: bool,
@@ -70,12 +72,12 @@ const FOREVER: u16 = u16::MAX;
 impl Joystick {
     pub fn new() -> Self {
         let idle = Held { since: FOREVER, ..Held::default() };
-        Joystick { feel: Feel::Hold, autofire: false, keys: [idle; 5], again: false, clock: 0 }
+        Joystick { feel: Feel::Hold, autofire: false, fire: FIRE, keys: [idle; 5], again: false, clock: 0 }
     }
 
     /// Let go of everything.
     pub fn release(&mut self) {
-        *self = Joystick { feel: self.feel, autofire: self.autofire, ..Joystick::new() };
+        *self = Joystick { feel: self.feel, autofire: self.autofire, fire: self.fire, ..Joystick::new() };
     }
 
     /// A key report for one of [`joy`]'s directions or fire.
@@ -87,7 +89,7 @@ impl Joystick {
         let moving = k.left > 0;
         let mut now = Held { since: 0, left: 0, first: !repeat };
         if what == joy::FIRE {
-            now.left = FIRE.max(if repeat { REPEAT + 1 } else { 0 });
+            now.left = self.fire.max(if repeat { REPEAT + 1 } else { 0 });
             self.again = moving && !repeat;
             self.keys[i] = now;
             return;

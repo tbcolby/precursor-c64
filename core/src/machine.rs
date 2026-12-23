@@ -341,6 +341,10 @@ impl Machine {
             return Err(LaunchError::NeedsBasicRom);
         }
         let booted = self.boot();
+        if self.mode == RomMode::Stub {
+            // The words there are for when nothing runs.
+            self.bus.ram[0x400..0x7E8].fill(32);
+        }
         let at = prg.load as usize;
         self.bus.ram[at..at + prg.data.len()].copy_from_slice(prg.data);
         let end = prg.end() as u16;
@@ -450,6 +454,7 @@ impl Machine {
         self.state(&mut s);
         self.keys.clear();
         self.joystick.release();
+        self.files = Files::default(); // open files aren't part of it
         if data.len() == own.len() { Ok(()) } else { Err(BROKEN) }
     }
 }
@@ -874,7 +879,7 @@ mod tests {
     fn a_saved_state_goes_on_exactly_as_the_original_does() {
         for b in crate::programs::BUILTINS {
             let mut m = Machine::new();
-            m.launch_prg(b.prg).unwrap();
+            m.launch_prg(&b.file()).unwrap();
             for i in 0..150 {
                 if i == 100 {
                     m.press_char(' ');
@@ -883,7 +888,7 @@ mod tests {
             }
             m.release_all();
             let saved = m.save_state();
-            assert!(saved.len() < 40_000, "{} {}", b.name, saved.len());
+            assert!(saved.len() < 60_000, "{} {}", b.name, saved.len());
             let mut other = Machine::new();
             other.load_state(&saved).unwrap();
             for _ in 0..100 {

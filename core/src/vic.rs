@@ -9,7 +9,7 @@
 
 use crate::memory::{RamArray, CHARGEN_AT};
 use crate::state::State;
-use crate::tones::{Style, Tones};
+use crate::tones::{Style, Tones, LUMA};
 
 /// PAL: cycles per line, lines and cycles per frame.
 pub const LINE_CYCLES: i32 = 63;
@@ -71,6 +71,8 @@ pub struct Vic {
     border: bool,
     matrix: [u8; 40],
     colors: [u8; 40],
+    /// Cells of this row that need solid colours to be read, see `look`.
+    plain: [bool; 40],
     /// Sprites being shown, their place in their 63 bytes, and the line
     /// doubling of expanded ones.
     active: u8,
@@ -93,6 +95,13 @@ const DOUBLE: [u8; 16] =
 fn pairs(g: u8) -> (u8, u8) {
     let (h, l) = (g & 0xAA, g & 0x55);
     (h | h >> 1, l | l << 1)
+}
+
+/// Does a character have a mark at least 3 pixels wide and only one line high?
+fn thin(g: u64) -> bool {
+    let alone = g & !(g << 8) & !(g >> 8);
+    let run = alone & alone << 1 & 0xFEFE_FEFE_FEFE_FEFE;
+    run & alone << 2 & 0xFCFC_FCFC_FCFC_FCFC != 0
 }
 
 fn repeat(b: u8) -> u64 {
@@ -122,6 +131,7 @@ impl Vic {
             border: true,
             matrix: [0; 40],
             colors: [0; 40],
+            plain: [false; 40],
             active: 0,
             place: [0; 8],
             second: 0,
@@ -299,6 +309,9 @@ impl Vic {
                 self.colors[i] = self.color_ram[vc];
             }
             stolen = 43;
+            if self.draw {
+                self.look(mem);
+            }
         }
 
         let enabled = self.registers[0x15];
@@ -362,6 +375,38 @@ impl Vic {
             }
         }
         stolen
+    }
+
+    /// Before a row of cells is drawn: which have lettering that a grey would
+    /// break up? In a bitmap, those with marks one line high. In text, characters
+    /// darker than the paper that are mostly ink: letters cut out of a bar.
+    fn look(&mut self, mem: &RamArray) {
+        let (r11, r16, r18) = (self.registers[0x11], self.registers[0x16], self.registers[0x18] as usize);
+        self.plain = [false; 40];
+        if r11 & 0x40 != 0 || r11 & 0x20 != 0 && r16 & 0x10 != 0 {
+            return;
+        }
+        let glyph = |a: usize| -> u64 { u64::from_be_bytes(mem[a..a + 8].try_into().unwrap()) };
+        if r11 & 0x20 != 0 {
+            let mut last = (0u64, false);
+            for i in 0..40 {
+                let g = glyph(self.at((r18 & 8) << 10 | ((self.vc_base + i) & 0x3FF) << 3));
+                if g != last.0 {
+                    last = (g, thin(g) || thin(!g));
+                }
+                self.plain[i] = last.1;
+            }
+        } else {
+            let set = self.at((r18 & 0x0E) << 10);
+            let paper = LUMA[self.registers[0x21] as usize & 15];
+            for i in 0..40 {
+                let c = self.colors[i] as usize & 15;
+                if c == 0 || (c < 8 || r16 & 0x10 == 0) && LUMA[c] < paper {
+                    let g = glyph(set + ((self.matrix[i] as usize) << 3));
+                    self.plain[i] = g.count_ones() > 32 || g as u8 == 0xFF || g >> 56 == 0xFF;
+                }
+            }
+        }
     }
 
     /// Bytes 1 to 40 of `out`: which pixels count as in front, for sprites.
@@ -482,13 +527,18 @@ impl Vic {
             let base = base & 0x2000 | rc;
             let vc = self.vc_base;
             if !mcm {
-                let mut last = (0u16, (0u8, 0u8));
-                last.1 = { let (a, b) = self.tones.pair(0, 0); (p(a), p(b)) };
+                // The colours of the last cell, and what they became.
+                let mut last = (u16::MAX, (0u8, 0u8));
                 for (i, (o, (&m, _))) in cells.enumerate() {
                     let g = mem[self.at(base | ((vc + i) & 0x3FF) << 3)];
-                    if m as u16 != last.0 {
-                        let (a, b) = self.tones.pair(m >> 4, m & 15);
-                        last = (m as u16, (p(a), p(b)));
+                    let key = m as u16 | (self.plain[i] as u16) << 8;
+                    if key != last.0 {
+                        let (a, b) = if self.plain[i] {
+                            (self.tones.ink(m >> 4, m & 15), self.tones.paper(m & 15))
+                        } else {
+                            self.tones.pair(m >> 4, m & 15)
+                        };
+                        last = (key, (p(a), p(b)));
                     }
                     *o = g & last.1 .0 | !g & last.1 .1;
                 }
@@ -503,6 +553,7 @@ impl Vic {
             }
             return p0;
         }
+        let bar = r[0x21] & 15 != 0;
         // What to turn over in the paper for each colour of letter.
         let ink: [u8; 16] = core::array::from_fn(|c| p(mixed.ink[0][c]) ^ paper);
         // A character set is 2 KB and never straddles the ROM's window.
@@ -517,9 +568,11 @@ impl Vic {
         } else if mcm {
             let (p1, p2) = (p(mixed.shared[0]), p(mixed.shared[1]));
             let own: [u8; 8] = core::array::from_fn(|c| p(mixed.own[c]));
-            for (o, (&m, &c)) in cells {
+            for (i, (o, (&m, &c))) in cells.enumerate() {
                 let g = set[(m as usize) << 3 | rc];
-                if c & 8 == 0 {
+                if bar && self.plain[i] {
+                    *o = !g;
+                } else if c & 8 == 0 {
                     *o = g & ink[c as usize & 7] ^ paper;
                 } else {
                     let (h, l) = pairs(g);
@@ -527,8 +580,9 @@ impl Vic {
                 }
             }
         } else {
-            for (o, (&m, &c)) in cells {
-                *o = set[(m as usize) << 3 | rc] & ink[c as usize & 15] ^ paper;
+            for (i, (o, (&m, &c))) in cells.enumerate() {
+                let g = set[(m as usize) << 3 | rc];
+                *o = if bar && self.plain[i] { !g } else { g & ink[c as usize & 15] ^ paper };
             }
         }
         paper
@@ -966,5 +1020,27 @@ mod tests {
             let (x, y) = (&a.m.vic, &b.m.vic);
             assert_eq!((x.hit_sprites, x.hit_background, x.flags, x.irq), (y.hit_sprites, y.hit_background, y.flags, y.irq));
         }
+    }
+
+    #[test]
+    fn letters_cut_out_of_a_dark_bar_can_be_read() {
+        // Black on dark red, mostly ink: the holes are lit, a full cell is dark.
+        let mut m = crate::machine::Machine::new();
+        m.bus.vic.registers[0x20] = 0;
+        m.bus.vic.registers[0x21] = 2;
+        m.bus.ram[0x0400] = 0xA0; // reversed space
+        m.bus.ram[0x0401] = 0x81; // reversed A
+        m.bus.vic.color_ram[..2].fill(0);
+        m.cpu.halted = true;
+        m.frame();
+        let at = |x: usize| (0..8).map(|r| m.framebuffer()[(BORDER_ROWS + r) * ROW_BYTES + 1 + x].count_ones()).sum::<u32>();
+        assert_eq!(at(0), 0);
+        assert!((12..32).contains(&at(1)), "{}", at(1));
+    }
+
+    #[test]
+    fn thin_marks_are_found() {
+        assert!(thin(0x007E_0000_0000_0000) && thin(0x3C66_607E_0000_0000));
+        assert!(!thin(0x00FF_FF00_0000_0000) && !thin(0) && !thin(u64::MAX) && !thin(0x1818_1818_1818_1818));
     }
 }

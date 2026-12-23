@@ -2,7 +2,7 @@
 
 A Commodore 64 emulator for [Precursor](https://precursor.dev), built on `precursor-appkit`. It runs PAL machines at full speed on Precursor's one-bit display: sprites, raster interrupts, smooth scrolling, all the picture modes, joysticks, disk images and saved states. There is no sound. It works line by line, not cycle by cycle, so programs that count single cycles will not look right.
 
-Seven original programs are built in and run straight away. No Commodore ROMs are included: there is no BASIC until you supply your own ROM images (see Importing).
+Seven original programs and six games by other people are built in and run straight away. No Commodore ROMs are included: there is no BASIC until you supply your own ROM images (see Importing).
 
 Not tested on a real device. The speeds below were measured on an emulated Precursor.
 
@@ -19,6 +19,36 @@ Not tested on a real device. The speeds below were measured on an emulated Precu
 | Rain | Letters falling down forty columns |
 
 Their 6502 source is in `core/programs`, with the small assembler that turns it into the `.prg` files (`python3 core/programs/build.py`). They run without any ROMs.
+
+## Games by others
+
+Six games by other people come with the app, under "Games by others" on the menu. They are unchanged: the app has the files as their makers released them, packed. Thank you to all of them.
+
+| Game | By | Licence | From |
+|---|---|---|---|
+| Gladsheim | troydtaylor | [MIT](core/games/gladsheim.LICENSE) | [github.com/troydtaylor/gladsheim](https://github.com/troydtaylor/gladsheim), v1.1, `GLADSHEIM` from `gladsheim-nomusic.d64` |
+| Dreadcastle | Eric A. Norton | [MIT](core/games/dreadcastle.LICENSE) | [github.com/codeEbooks/Dreadcastle_C64](https://github.com/codeEbooks/Dreadcastle_C64), commit fba4346, `releases/dreadcastle-1.2.prg` |
+| T-Rex 64 | Maciej Malecki | [MIT](core/games/trex.LICENSE) | [github.com/maciejmalecki/trex64](https://github.com/maciejmalecki/trex64), 1.0.2, `rex.prg` |
+| Quattro | Jacopo Lorenzetti | [MIT](core/games/quattro.LICENSE) | [github.com/jlorenzetti/quattro](https://github.com/jlorenzetti/quattro), v0.1.0, `quattro-v0.1.0.prg` |
+| 2048 | Martin Grap | [MIT](core/games/2048.LICENSE) | [github.com/rmsk2/c64_2048](https://github.com/rmsk2/c64_2048), 1.7, `T2048` from `t2048.d64` |
+| A Day in the Life of a Teleporter | zeha/drwuro | [Unlicense](core/games/teleporter.LICENSE) | [github.com/drwuro/teleporter64](https://github.com/drwuro/teleporter64), 1.0, `teleporter64.prg` |
+
+T-Rex 64 names Zuza Malecka, Ola Malecka and Maciej Malecki for its graphics, and Lasse Oorni for the routine that plays its music. The app shows makers and licences too, on the last lines of the same menu.
+
+SHA-256 of the files in `core/games`:
+
+```
+e5afa064926f48bf8b8f606fb9ba0d06e2158a69d8255881d761352295ea6a9d  gladsheim.prg
+467c6288a57ed08b31174cbf354ab2836ca6deb30083a32d119a25ff3dd3633b  dreadcastle.prg
+30bd400b7f9d8cd835d27019432bd1eb67e1b2a11016e49ed7bf4d1a63878733  trex.prg
+2c22392097bc2ca949a93f1b966af5aacf93a0bdbd2146027c6afb1a602b44b9  quattro.prg
+ea6989ff5f90aaf2bbc0f1bf0b949f51602c0f061df50fbb495caa7b67bbe84f  2048.prg
+2a26452bd39dd2b6ce5cb0e932ecf666378c8f3411c66bbe1e290b60569466e6  teleporter.prg
+```
+
+The two disk images they came from: `gladsheim-nomusic.d64` 85332e61bd79413a9097a0bef7354ed8b5db3811ba1a21422f1a09c1d460ad3e, `t2048.d64` aac11bf049eaa6f81a03f89d385fe08a7b6dc1e8f1e4b09d4beb5be16fd59448.
+
+Gladsheim and 2048 can save to their disk. The app makes them one, and keeps what they save. The arrows are the keys each game uses. After changing a file, run `cargo run --release --example pack` in `core`.
 
 ## Keys
 
@@ -58,13 +88,15 @@ Autofire is there too. The key in the middle of the arrows belongs to Xous and n
 
 ## The picture
 
-The whole 320x200 picture is shown with some of its border, one C64 pixel to one Precursor pixel, or twice as tall. Sixteen colours become black and white by brightness, in one of three styles: lines, dots, or no greys. Text keeps its contrast: when two colours next to each other would look the same, one of them gives way.
+The whole 320x200 picture is shown with some of its border, one C64 pixel to one Precursor pixel, or twice as tall. Sixteen colours become black and white by brightness, in one of three styles: lines, dots, or no greys. Each built-in program starts with the style that suits it, until you pick one. Text keeps its contrast: dark backgrounds are black, letters are solid, and when two colours next to each other would look the same, one of them gives way.
+
+No flashing: when a quarter of the picture or more would change between light and dark more than three times in a second, the app holds the picture until that is over. This also covers programs you import. It follows the usual guideline for flashes, but it is not a medical safeguard.
 
 ## Speed
 
 One C64 picture may take 20 ms. On an emulated Precursor, one takes 2 ms at the prompt, 4 to 7 ms in the built-in programs, and 10 ms in the heaviest scene made for the purpose (eight large multicolour sprites on every line, a busy processor). All of them ran at the full 50 pictures a second inside the machine.
 
-What reaches the glass depends on how much of it changes: 13 to 22 pictures a second in Rooftops, about 19 in Rain, 10 to 17 in Swarm, 10 in the raster show, 5 in Maze, where every letter moves, and 2 to 3 in that heaviest scene. The emulated processor has a perfect cache, so a real device will be slower.
+What reaches the glass depends on how much of it changes: 13 to 22 pictures a second in Rooftops, about 19 in Rain, 10 to 17 in Swarm, 10 in the raster show, about 17 in Dreadcastle and 8 to 14 in T-Rex 64 while it scrolls, 5 in Maze, where every letter moves, and 2 to 3 in that heaviest scene. The emulated processor has a perfect cache, so a real device will be slower.
 
 ## Importing
 
@@ -94,15 +126,15 @@ The storage can't be asked how full it is, and when it runs out of prepared spac
 
 - No sound.
 - Changes in the middle of a line take effect for the whole line. Open side borders, FLI pictures, and demos that count cycles will look wrong or fail.
-- Disks work through the KERNAL's LOAD and SAVE only. There is no disk drive processor and no serial bus: fast loaders, copy protection, and programs that read data files with OPEN do not work.
-- No tape signal (`.tap`), no cartridges, no memory expansion, no NTSC machine, no paddles or mouse.
-- Without ROMs there is no BASIC. Plain BASIC programs are refused with a sentence that says so. Machine code runs, with a small stand-in for the most used KERNAL routines.
+- Disks work through the KERNAL only: LOAD, SAVE, and without ROMs also OPEN, reading, writing and closing files, and deleting them through channel 15. There is no disk drive processor and no serial bus, so fast loaders and copy protection do not work. With your own ROMs, OPEN does not reach the disk.
+- No tape signal (`.tap`), no cartridges, no memory expansion, no NTSC machine (a few American games need one and stop on this one), no paddles or mouse.
+- Without ROMs there is no BASIC. Plain BASIC programs are refused with a sentence that says so, except small loaders that only have POKE, REM and SYS. Machine code runs, with a small stand-in for the most used KERNAL routines.
 - LOAD and SAVE with a real KERNAL were tested only with a stand-in made for the tests, because no Commodore ROM was at hand. The same goes for commercial games: none has been tried.
 - Not tested on a real device.
 
 ## Testing
 
-`cd core && cargo test` runs the tests: every instruction and its time, the chips, timers and collisions, all picture modes, disk and tape images, saved states, and the built-in programs, which are played by the tests. Broken files, damaged saved places and random programs are thrown at it by the thousand, and must never stop it. Importing is tested over real local connections: right, wrong and missing codes, dropped connections, files that are too big. The Klaus Dormann functional test is not included and has not been run here. To run it: `KLAUS_6502_BIN=/path/6502_functional_test.bin cargo test -- --ignored`.
+`cd core && cargo test` runs the tests: every instruction and its time, the chips, timers and collisions, all picture modes, disk and tape images, saved states, and the built-in programs, which are played by the tests. Each game by others is started and played for a moment, and all programs are watched for flashing. Broken files, damaged saved places and random programs are thrown at it by the thousand, and must never stop it. Importing is tested over real local connections: right, wrong and missing codes, dropped connections, files that are too big. The Klaus Dormann functional test is not included and has not been run here. To run it: `KLAUS_6502_BIN=/path/6502_functional_test.bin cargo test -- --ignored`.
 
 `cargo run --release --example shots` takes pictures of a program on a computer.
 
@@ -124,6 +156,8 @@ core/src/tones.rs, paint.rs                          16 colours to one bit, and 
 core/src/state.rs, lz.rs, vault.rs                   saved places, packed and stored safely
 core/src/rom_stub.rs                                 original stand-in font and start screen
 core/src/programs.rs, core/programs/                 the built-in programs, their source and assembler
+core/src/files.rs, calm.rs                          files opened by programs, no flashing
+core/games/                                          the games by others with their licences
 core/src/xfer.rs, room.rs                            receiving a file with a code, how much may be stored
 src/main.rs, app.rs, import.rs, space.rs             GAM shell, screens, import thread, storage count
 capture.py                                           Renode capture sequence (not yet run)
