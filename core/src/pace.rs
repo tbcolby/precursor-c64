@@ -9,6 +9,8 @@ pub struct Pace {
     owed: u64,
     then: u64,
     held: bool,
+    /// A long walk goes this many times as fast, if it isn't 0.
+    pub times: u64,
 }
 
 impl Pace {
@@ -31,7 +33,7 @@ impl Pace {
     pub fn then(&self) -> u64 { self.then }
 
     pub fn tick(&mut self, now_ms: u64) {
-        self.owed = (self.owed + now_ms.saturating_sub(self.then) * 1000).min(MOST_OWED_US);
+        self.owed = (self.owed + now_ms.saturating_sub(self.then) * 1000 * self.times.max(1)).min(MOST_OWED_US);
         self.then = now_ms;
     }
 
@@ -40,7 +42,7 @@ impl Pace {
 
     /// Will a frame be due at this time?
     pub fn due(&self, now_ms: u64, frame_us: u32) -> bool {
-        !self.held && self.owed + now_ms.saturating_sub(self.then) * 1000 >= frame_us as u64
+        !self.held && self.owed + now_ms.saturating_sub(self.then) * 1000 * self.times.max(1) >= frame_us as u64
     }
 
     pub fn done(&mut self, frame_us: u32) { self.owed = self.owed.saturating_sub(frame_us as u64); }

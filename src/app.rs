@@ -134,8 +134,12 @@ const BAR: isize = 190;
 const LOOKS: [Option<Style>; 4] = [None, Some(Style::Solid), Some(Style::Dots), Some(Style::Lines)];
 /// Pages of the credits.
 const CREDITS: usize = 2;
+/// How many times as fast `f` makes a long walk, where the computer can keep up.
+const HURRY: u64 = 8;
+/// The longest wait for a picture on such a walk.
+const HURRY_WAIT_MS: u64 = 200;
 /// This many programs at the start of the menu are games.
-const OWN_GAMES: usize = 5;
+const OWN_GAMES: usize = 6;
 /// Names the import that is being written.
 const HALF: &str = "_import";
 /// The voices and sprites under the picture are looked at this often.
@@ -618,7 +622,17 @@ impl App {
     #[allow(dead_code)]
     pub fn peek(&self) -> String {
         match self.machine.as_ref().filter(|_| self.mode == Mode::Running) {
-            Some(m) => inside::report(m, self.name(self.running).unwrap_or_default(), self.pace.held() || !matches!(self.overlay, Overlay::None | Overlay::Tune)),
+            Some(m) => {
+                let mut r = inside::report(m, self.name(self.running).unwrap_or_default(), self.pace.held() || !matches!(self.overlay, Overlay::None | Overlay::Tune));
+                // How far a long walk has come, and whether it is hurried.
+                if let Item::Builtin(i) = self.running {
+                    if let Some((at, _)) = BUILTINS[i].walk() {
+                        r.pop();
+                        r += &format!(",\"walk\":{},\"hurry\":{}}}", m.peek(at), self.pace.times != 0);
+                    }
+                }
+                r
+            }
             None => "{}".into(),
         }
     }
@@ -1117,6 +1131,7 @@ impl App {
         m.bus.sid.log = Some(Vec::new());
         self.speaker.synth().begin(&m.bus.sid.regs);
         self.over_shown = false;
+        self.pace.times = 0;
         self.mode = Mode::Running;
         self.apply();
         self.pace.go(self.clock.elapsed_ms());
@@ -1131,6 +1146,10 @@ impl App {
             Item::Builtin(i) => BUILTINS[i].by.is_none(),
             item => matches!(item, Item::Prompt | Item::Learn),
         };
+        let dark = match self.running {
+            Item::Builtin(i) => BUILTINS[i].dark(),
+            _ => 0,
+        };
         let fire = self.by().map_or(FIRE, |b| b.fire);
         let Some(m) = self.machine.as_mut() else { return };
         m.port = self.stick.port();
@@ -1139,6 +1158,7 @@ impl App {
         m.joystick.autofire = self.setup.autofire && m.port.is_some();
         m.bus.vic.set_style(style);
         m.bus.vic.set_crisp(crisp);
+        m.bus.vic.set_dark(dark);
         if self.colours.get() {
             m.bus.vic.keep_colours();
         }
@@ -1237,7 +1257,20 @@ impl App {
         self.list.clamp(self.menu_len(), self.visible_rows);
     }
 
+    /// Is somebody still on a long walk?
+    fn walking(&self) -> bool {
+        let Item::Builtin(i) = self.running else { return false };
+        let Some((at, over)) = BUILTINS[i].walk() else { return false };
+        self.machine.as_ref().is_some_and(|m| m.peek(at) < over)
+    }
+
     fn key_running(&mut self, key: Key) {
+        if matches!(key, Key::Char('f' | 'F')) && self.walking() {
+            self.pace.times = if self.pace.times == 0 { HURRY } else { 0 };
+            self.draw_stick();
+            self.screen.flush();
+            return;
+        }
         let arrows = self.by().and_then(|b| b.arrows).unwrap_or(['\u{2191}', '\u{2193}', '\u{2190}', '\u{2192}']);
         let Some(m) = self.machine.as_mut() else { return };
         // Backspace is the C64's DEL key here, so only F4 leaves this screen.
@@ -1310,6 +1343,10 @@ impl App {
     }
 
     fn round(&mut self, now: u64) {
+        if self.pace.times != 0 && !self.walking() {
+            self.pace.times = 0; // there: at its own speed again
+            self.draw_stick();
+        }
         self.pace.tick(now);
         self.show(now);
         if let (true, Some(m)) = (self.colours.get(), self.machine.as_mut()) {
@@ -1351,11 +1388,13 @@ impl App {
                 }
                 m.trace(l.page == Page::Beam && draw);
             }
+            // A walk in a hurry never catches up, and is still worth watching.
+            let wait = if self.pace.times != 0 { HURRY_WAIT_MS } else { LONGEST_WAIT_MS };
             for i in 1..=frames {
                 let late = self.clock.elapsed_ms() - now >= MOST_WORK_MS;
                 // A picture that takes long to paint waits until the program has
                 // caught up, but not for ever.
-                draw &= !late || i == frames || now >= self.shown + LONGEST_WAIT_MS;
+                draw &= !late || i == frames || now >= self.shown + wait;
                 let draw = draw && (i == frames || late) && self.overlay != Overlay::Tune;
                 let whole = match &mut self.past {
                     Some(p) => p.run_frame(m, draw),
@@ -2910,6 +2949,7 @@ impl App {
     fn draw_stick(&self) {
         let (top, bottom) = self.stick_line();
         let text = match self.stick {
+            _ if self.walking() => if self.pace.times == 0 { "f walks faster" } else { "f walks at a C64's own speed" }.to_string(),
             // Its keys are already the right ones.
             Stick::Keys if self.by().is_some() => String::new(),
             Stick::Keys => "F3 makes the arrows a joystick".to_string(),

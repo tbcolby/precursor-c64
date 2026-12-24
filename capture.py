@@ -17,6 +17,7 @@ def run(ctl, outdir) -> int:
             failures += 1
 
     shot("01_menu.png")
+    ctl.timed_key("Down", after=0.5)   # past The wild wood
     ctl.inject_line("")                # Enter: Rooftops
     ctl.sleep(4.0)
     ctl.inject_string(" ")             # Space starts it

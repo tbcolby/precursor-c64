@@ -1,5 +1,12 @@
 # Changes
 
+## 0.11.0: The wild wood
+
+- **A walk through the woods, and it is first on the menu.** A record shop, 7 Bridges Records, made you an offer. Is it really from them? The C64 finds out with a signature check that a quantum computer couldn't fool, 2,396 hashes long, and shows it as seven bridges to cross. At the end of an honest offer stands the shop, and you can go in and choose what to sell. Fake the offer with t, walk again, and there is no shop.
+- At a C64's own speed the walk takes over two minutes. **f walks faster:** as fast as the Precursor can go.
+- **Dark figures before a bright sky stay dark** when the sky is drawn with letters.
+- Places saved with 0.1.0 to 0.10.0 open.
+
 ## 0.10.0: Learn BASIC
 
 - **Your first program in a minute.** "Learn BASIC" is on the menu for people who have never seen a C64. Run a program of two lines, stop it, type one line that the screen gives you, and it says your name.

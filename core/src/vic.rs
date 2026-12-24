@@ -703,14 +703,17 @@ impl Vic {
     pub fn border_lit(&self) -> bool { self.tones.tone(self.border_color()) >= 4 }
 
     pub fn set_style(&mut self, style: Style) {
-        let crisp = self.tones.crisp;
+        let (crisp, dark) = (self.tones.crisp, self.tones.dark);
         self.tones = Tones::new(style);
-        self.tones.crisp = crisp;
+        (self.tones.crisp, self.tones.dark) = (crisp, dark);
         self.mixed.key = None;
     }
 
     /// For programs made for this screen: see [`Tones::crisp`].
     pub fn set_crisp(&mut self, crisp: bool) { self.tones.crisp = crisp; }
+
+    /// See [`Tones::dark`].
+    pub fn set_dark(&mut self, dark: u16) { self.tones.dark = dark; }
 
     /// Where an address the chip sees is in the machine's memory: the character
     /// ROM shows up at $1000-$1FFF in banks 0 and 2, everything else is RAM.

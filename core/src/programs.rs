@@ -70,8 +70,8 @@ pub struct Item {
 }
 
 /// Names that never change, in the order of [`BUILTINS`].
-const IDS: [&str; 19] =
-    ["snake", "maze", "plasma", "rain", "rooftops", "swarm", "raster", "dreadcastle", "gladsheim", "quattro", "2048", "teleporter", "trex", "tunebox", "edges", "tune", "skates", "lamps", "party"];
+const IDS: [&str; 20] =
+    ["snake", "maze", "plasma", "rain", "rooftops", "swarm", "raster", "dreadcastle", "gladsheim", "quattro", "2048", "teleporter", "trex", "tunebox", "edges", "tune", "skates", "lamps", "party", "wildwood"];
 
 /// The machine without a program: a BASIC to write one in.
 pub const BASIC: Item = Item {
@@ -95,7 +95,7 @@ pub const LEARN: Item = Item {
 pub fn shelf() -> Vec<Item> {
     let item = |&i: &usize| {
         let b = &BUILTINS[i];
-        let game = b.by.is_some() || b.best.is_some();
+        let game = b.by.is_some() || b.best.is_some() || b.walk().is_some();
         Item { id: IDS[i], title: b.name, by: b.by.map_or("Tyler Colby", |b| b.author), line: b.about, kind: if game { "game" } else { "show" } }
     };
     [LEARN, BASIC].into_iter().chain(MENU.iter().chain(GAMES).map(item)).collect()
@@ -119,7 +119,21 @@ impl Builtin {
     /// A disk with the game on it, for a game that saves to its disk.
     pub fn disk(&self, file: &[u8]) -> Option<Disk> { Disk::with(self.name.as_bytes(), self.by?.disk?, file) }
 
-    pub fn style(&self) -> Style { self.by.map_or(Style::Lines, |b| b.style) }
+    pub fn style(&self) -> Style {
+        match self.by {
+            Some(b) => b.style,
+            None if self.walk().is_some() => Style::Solid,
+            None => Style::Lines,
+        }
+    }
+
+    /// Sprite colours that stay as dark as they are, a bit each: for a sky that
+    /// is drawn with letters, so that its paper says nothing about it.
+    pub fn dark(&self) -> u16 { if self.walk().is_some() { 1 << 0 | 1 << 8 } else { 0 } }
+
+    /// Where the program says how far a long walk has come, and the first number
+    /// that means it is over. Until then `f` hurries it.
+    pub fn walk(&self) -> Option<(u16, u8)> { (self.name == "The wild wood").then_some((0xB7, 8)) }
 }
 
 /// A best score in a program's memory, one digit a byte.
@@ -138,7 +152,7 @@ impl Best {
 }
 
 /// The order of the programs on the menu. Their numbers never change.
-pub const MENU: &[usize] = &[4, 5, 17, 16, 0, 18, 15, 13, 14, 6, 2, 1, 3];
+pub const MENU: &[usize] = &[19, 4, 5, 17, 16, 0, 18, 15, 13, 14, 6, 2, 1, 3];
 /// The same for the games by others.
 pub const GAMES: &[usize] = &[8, 7, 12, 9, 10, 11];
 
@@ -391,6 +405,16 @@ pub static BUILTINS: &[Builtin] = &[
         best: None,
         port: None,
         feel: Feel::Hold,
+        by: None,
+    },
+    Builtin {
+        name: "The wild wood",
+        about: "A record shop made you an offer for your records. Is it really from them? Seven bridges in the woods will tell: at the end of an honest offer stands the shop, and you can go in. This is a true signature check, 2,396 hashes long.",
+        keys: "f walks faster. At the shop, Enter goes in, and t fakes the offer",
+        prg: include_bytes!("../programs/wildwood.prg"),
+        best: None,
+        port: Some(1),
+        feel: Feel::Tap,
         by: None,
     },
 ];
@@ -1166,7 +1190,8 @@ mod tests {
 
     #[test]
     fn every_program_of_ours_can_be_heard() {
-        for b in MENU.iter().map(|&i| &BUILTINS[i]) {
+        // It is quiet in the wild wood: every cycle goes to the signature.
+        for b in MENU.iter().map(|&i| &BUILTINS[i]).filter(|b| b.walk().is_none()) {
             let mut m = start(b.name);
             m.port = b.port;
             wait(&mut m, 100);
@@ -1207,4 +1232,59 @@ mod tests {
             }
         }
     }
+
+    /// Walk until the woods are behind us.
+    fn cross(m: &mut Machine) -> u8 {
+        let (at, over) = BUILTINS[super::find("wildwood").unwrap()].walk().unwrap();
+        for _ in 0..9000 {
+            m.frame();
+            if m.peek(at) >= over {
+                wait(m, 250); // up to the door
+                return m.peek(at);
+            }
+        }
+        panic!("still walking at {}", m.peek(at));
+    }
+
+    fn says(m: &Machine, row: u16) -> String { (0..40).map(|x| m.peek(0x8400 + row * 40 + x)).map(|c| if (32..96).contains(&c) { c as char } else { '#' }).collect() }
+
+    #[test]
+    fn the_wild_wood_ends_at_the_shop_only_for_an_honest_offer() {
+        let mut m = start("The wild wood");
+        m.port = Some(1);
+        assert_eq!(cross(&mut m), 8);
+        let all = |m: &Machine| (0..25).map(|r| says(m, r)).collect::<String>();
+        assert!(all(&m).contains("SIGNED BY 7 BRIDGES RECORDS") && all(&m).contains("$140"), "{}", all(&m));
+        m.press_char('t');
+        wait(&mut m, 30);
+        assert_eq!(cross(&mut m), 9);
+        assert!(all(&m).contains("NOT OURS") && !all(&m).contains("SIGNED BY"), "{}", all(&m));
+        m.press_char('t');
+        wait(&mut m, 30);
+        assert_eq!(cross(&mut m), 8);
+        // Inside: take the first of the records home, and the sum is another.
+        m.press_char('\r');
+        wait(&mut m, 30);
+        assert!(all(&m).contains("RECORD 1 OF 24") && all(&m).contains("PAY YOU $140"), "{}", all(&m));
+        m.push_stick(crate::memory::joy::DOWN);
+        wait(&mut m, 30);
+        assert!(all(&m).contains("PAY YOU $132"), "{}", all(&m));
+    }
+
+    // Regression: the sky is drawn with letters on dark paper, so a black figure
+    // before it was made light, and could not be seen.
+    #[test]
+    fn who_walks_in_the_wild_wood_is_dark_against_the_sky() {
+        let b = &BUILTINS[super::find("wildwood").unwrap()];
+        let mut m = start(b.name);
+        m.bus.vic.set_style(b.style());
+        m.bus.vic.set_crisp(true);
+        m.bus.vic.set_dark(b.dark());
+        wait(&mut m, 1000);
+        let (x, y) = (m.peek(0xD000) as usize - 24 + 8, m.peek(0xD001) as usize - 39);
+        let fb = m.framebuffer();
+        let dark = (y..y + 14).map(|y| (x..x + 24).filter(|x| fb[y * 42 + x / 8] >> (7 - x % 8) & 1 == 0).count()).sum::<usize>();
+        assert!((60..250).contains(&dark), "{dark} dark dots");
+    }
+
 }

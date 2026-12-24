@@ -2,7 +2,7 @@
 
 A Commodore 64 emulator for [Precursor](https://precursor.dev), built on `precursor-appkit`. It runs PAL machines at full speed on Precursor's one-bit display: sprites, raster interrupts, smooth scrolling, all the picture modes, joysticks, sound, disk images and saved states. It draws a line at a time, and goes cycle by cycle where a program changes something in the middle of one, so split lines and open borders work.
 
-Thirteen original programs, a BASIC and six games by other people are built in and run straight away. No Commodore ROMs are included. The BASIC was written for this app, from the documented behavior of the language.
+Fourteen original programs, a BASIC and six games by other people are built in and run straight away. No Commodore ROMs are included. The BASIC was written for this app, from the documented behavior of the language.
 
 Not tested on a real device, and nobody has heard its sound on one. The speeds below were measured on an emulated Precursor.
 
@@ -10,6 +10,7 @@ Not tested on a real device, and nobody has heard its sound on one. The speeds b
 
 | Program | What it does |
 |---|---|
+| The wild wood | Is an offer from a record shop genuine? A true post-quantum signature check (SLH-DSA-SHA2-128s) as a walk over seven bridges. There is a shop at the end only if it is. f walks faster, t fakes the offer. Made for [7 Bridges Records](https://7bridgesrecords.com) |
 | Rooftops | Run across the town at night, jump the gaps, mind the chimneys and birds. Every night is faster. The best score is kept |
 | Swarm | Thirty of them come down, and from the second wave on some dive at you. The best score is kept |
 | Lamplighter | Walk the town and light every lamp, while gusts of wind blow them out again, and you too if they catch you. Five towns, more wind each night. The best score is kept |
@@ -24,7 +25,7 @@ Not tested on a real device, and nobody has heard its sound on one. The speeds b
 | Maze | Two curved tiles picked at random that always join up. Any key swaps curves for diagonals |
 | Rain | Letters falling down forty columns |
 
-Their 6502 source is in `core/programs`, with the small assembler that turns it into the `.prg` files (`python3 core/programs/build.py`). They run without any ROMs. `skates.py` searched for the levels of Skates and solved them. The tests work out the fewest moves once more, by themselves, and play every level to its end.
+The 6502 source of all but the first is in `core/programs`, with the small assembler that turns it into the `.prg` files (`python3 core/programs/build.py`). They run without any ROMs. `skates.py` searched for the levels of Skates and solved them. The tests work out the fewest moves once more, by themselves, and play every level to its end.
 
 ## BASIC
 

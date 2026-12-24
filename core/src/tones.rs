@@ -51,6 +51,8 @@ pub struct Tones {
     pub style: Style,
     /// Sprites are solid on a dark picture, whatever their colour.
     pub crisp: bool,
+    /// Sprite colours, a bit each, that keep their tone whatever is behind them.
+    pub dark: u16,
     /// Pattern byte of each tone in each of 8 screen rows.
     pat: [[u8; 9]; 8],
 }
@@ -72,7 +74,7 @@ impl Tones {
                 };
             }
         }
-        Tones { style, crisp: false, pat }
+        Tones { style, crisp: false, dark: 0, pat }
     }
 
     /// The patterns of all tones in screen row `y`.
@@ -149,7 +151,9 @@ impl Tones {
     /// The tone of a sprite's colour against the background.
     pub fn sprite(&self, c: u8, bg: u8) -> u8 {
         let (t, b) = (self.tone(c), self.paper(bg));
-        if c & 15 == bg & 15 {
+        if self.dark >> (c & 15) & 1 != 0 {
+            t
+        } else if c & 15 == bg & 15 {
             b
         } else if self.crisp && b == 0 && c & 15 != 0 {
             8
