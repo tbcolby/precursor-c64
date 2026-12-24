@@ -174,3 +174,36 @@ def player(songs=(),fx=()):
     for i,e in enumerate(f): t+=f'\nfx_{i}: '+by(sum(([w,p&255,p>>8] for w,p in e[4]),[])+[e[4][-1][0]&0xfe,e[4][-1][1]&255,e[4][-1][1]>>8])
     d=os.path.dirname(os.path.abspath(__file__))
     return open(os.path.join(d,'player.s')).read()+t+'\n'+'\n'.join(f'fx{n} = {i}' for i,n in enumerate(fx))+'\n'+'\n'.join(f'tn{n} = {i}' for i,n in enumerate(songs))+'\n'
+
+# ---- the tune screen: 12 sounds, and a tune to begin with ----
+SOUNDS='lead soft bell pluck pad bass tuba major minor kick snare hat'.split()
+SOUND_TINTS=[7,13,3,14,4,8,9,10,2,15,1,12]
+def cells(t):
+    """32 steps from the text of a pattern: notes and sounds."""
+    n=[];s=[];d=1;i=0
+    for k in t.split():
+        if k[0]==':': d=int(k[1:]); continue
+        if k[0]=='i': i=SOUNDS.index(k[1:]); continue
+        if ':' in k: k,x=k.split(':'); d=int(x)
+        n+=[255 if k=='.' else note(k)+1]+[0]*(d-1); s+=[i]+[0]*(d-1)
+    assert len(n)==32,(t,len(n)); return n,s
+def drums(*b): return ' '.join(f'ikick c3:2 ibass {a}:1 {a} isnare c5:2 ibass {a}:1 {c}' for a,c in b)
+LANTERNS=[
+ ['ilead :2 e4 g4 :4 a4 :2 g4 e4 :4 d4 :2 c4 d4 :4 e4 :2 g4 e4 :3 d4 :1 .',
+  ':2 . imajor c4 . c4 . c4 . c4 . iminor a3 . a3 . imajor f3 . g3', drums(('c2','g1'),('c2','e2'),('a1','e2'),('f1','g1'))],
+ ['ilead :2 a4 c5 :4 b4 :2 a4 g4 :4 e4 :2 f4 a4 :4 g4 :2 e4 d4 :3 c4 :1 .',
+  ':2 . imajor f3 . f3 . c4 . c4 . f3 . g3 . c4 . c4', drums(('f1','c2'),('c2','g1'),('f1','g1'),('c2','g1'))],
+ ['ibell :4 e5 c5 g4 e5 d5 b4 :8 g4','ipad :16 c3 g2 '.replace('g2','g3'),
+  'ihat c7:2 c7 isnare c5 ihat c7 c7 c7 isnare c5 ihat c7 c7 c7 isnare c5 ihat c7 c7 c7 isnare c5:1 c5 c5 c5'],
+]
+def tune_data(name,parts,order,speed=6,filt=('low',6,2,40,1),loop=0):
+    kind,res,route,base,dep=filt
+    d=order+[0]*(64-len(order))+[ord(c) for c in 'TUNE1']+[0]*3+[speed,dict(low=0x10,band=0x20,high=0x40)[kind]+15,res*16+route,base,dep,loop,len(order),len(parts)]+[0]*16
+    t=name.center(24); d+=[ord(c)-64 if c.isalpha() else ord(c) for c in t]; d+=[0]*(256-len(d))
+    for p in parts:
+        c=[cells(v) for v in p]; d+=sum((n for n,_ in c),[])+sum((s for _,s in c),[])+[0]*64
+    return d
+def tune_tables():
+    al=list(CHORDS)
+    return ('instr: '+by(sum(([a,b,c,d,al.index(e)*4,f,g,h] for a,b,c,d,e,f,g,h in (INSTR[i] for i in SOUNDS)),[]))
+        +'\nchords: '+by(sum(CHORDS.values(),[]))+'\nfql: '+by([f&255 for f in FQ])+'\nfqh: '+by([f>>8 for f in FQ]))

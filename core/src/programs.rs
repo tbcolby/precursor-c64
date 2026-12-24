@@ -70,8 +70,8 @@ pub struct Item {
 }
 
 /// Names that never change, in the order of [`BUILTINS`].
-const IDS: [&str; 15] =
-    ["snake", "maze", "plasma", "rain", "rooftops", "swarm", "raster", "dreadcastle", "gladsheim", "quattro", "2048", "teleporter", "trex", "tunebox", "edges"];
+const IDS: [&str; 16] =
+    ["snake", "maze", "plasma", "rain", "rooftops", "swarm", "raster", "dreadcastle", "gladsheim", "quattro", "2048", "teleporter", "trex", "tunebox", "edges", "tune"];
 
 /// The machine without a program: a BASIC to write one in.
 pub const BASIC: Item = Item {
@@ -129,7 +129,7 @@ impl Best {
 }
 
 /// The order of the programs on the menu. Their numbers never change.
-pub const MENU: &[usize] = &[4, 5, 0, 13, 14, 6, 2, 1, 3];
+pub const MENU: &[usize] = &[4, 5, 0, 15, 13, 14, 6, 2, 1, 3];
 /// The same for the games by others.
 pub const GAMES: &[usize] = &[8, 7, 12, 9, 10, 11];
 
@@ -344,6 +344,16 @@ pub static BUILTINS: &[Builtin] = &[
         feel: Feel::Hold,
         by: None,
     },
+    Builtin {
+        name: "Make a tune",
+        about: "Three voices, twelve sounds, and a tune to begin with. Change a note and you hear it at once. Your tune becomes a program that plays by itself.",
+        keys: "F4, then t, opens the tune",
+        prg: include_bytes!("../programs/tune.prg"),
+        best: None,
+        port: None,
+        feel: Feel::Hold,
+        by: None,
+    },
 ];
 
 #[cfg(test)]
@@ -381,7 +391,7 @@ mod tests {
         for b in MENU.iter().map(|&i| &BUILTINS[i]) {
             let mut m = start(b.name);
             wait(&mut m, 500);
-            m.press_char(' ');
+            if b.name != "Make a tune" { m.press_char(' '); } // there it stops the tune
             wait(&mut m, 150);
             let before = m.framebuffer().to_vec();
             assert!(lit(&m) > 1500, "{}", b.name);
@@ -926,7 +936,11 @@ mod tests {
             let mut m = start(b.name);
             m.port = b.port;
             wait(&mut m, 100);
-            if b.port.is_some() { m.push_stick(crate::memory::joy::FIRE); } else { m.press_char(' '); }
+            match b.port {
+                Some(_) => m.push_stick(crate::memory::joy::FIRE),
+                None if b.name == "Make a tune" => {} // Space stops it
+                None => { m.press_char(' '); }
+            }
             let loud = listen(&mut m, 8, |_| {});
             eprintln!("{}: {:?}", b.name, loud.iter().map(|l| *l as u32).collect::<Vec<_>>());
             assert!(loud.iter().filter(|&&l| l > 100.0).count() >= 6, "{}: {loud:?}", b.name);

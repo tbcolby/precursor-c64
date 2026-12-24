@@ -93,3 +93,23 @@ fn drawings_are_in_a_saved_place() {
         assert!(!m.at_editor() && m.bus.ram[14336] == 1, "{name}");
     }
 }
+
+/// A tune of one's own that was playing: C, D, E, and a name.
+#[test]
+fn a_tune_in_a_saved_place_plays_and_can_be_changed() {
+    let all: Vec<_> = saves().into_iter().filter(|(n, _)| n.ends_with("-tune")).collect();
+    assert!(!all.is_empty());
+    for (name, state) in all {
+        let mut m = Machine::new();
+        m.load_state(&state).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let t = c64_core::maker::Tune::of(&m).unwrap();
+        assert_eq!(t.name(), "KEPT TUNE", "{name}");
+        assert_eq!(m.bus.ram[0x1100..0x1104], [49, 51, 53, 255], "{name}");
+        let mut notes = std::collections::HashSet::new();
+        for _ in 0..200 {
+            m.frame();
+            notes.insert(m.bus.ram[0xE4]);
+        }
+        assert!([48, 50, 52].iter().all(|n| notes.contains(n)), "{name}: {notes:?}");
+    }
+}

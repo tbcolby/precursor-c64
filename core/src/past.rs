@@ -336,7 +336,7 @@ mod tests {
                 let mut seen = vec![look(&mut m)];
                 // Whole pictures, single steps, and pictures from the middle of one.
                 for k in 0..40 {
-                    if k < 4 || k > 30 { m.run_frame(true); } else { (0..k * 9).for_each(|_| m.step()); }
+                    if !(4..=30).contains(&k) { m.run_frame(true); } else { (0..k * 9).for_each(|_| m.step()); }
                     past.keep(&mut m);
                     seen.push(look(&mut m));
                 }

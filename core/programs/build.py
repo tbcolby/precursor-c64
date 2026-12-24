@@ -4,7 +4,7 @@
     python3 core/programs/build.py      # writes every .prg
 
 Some programs have their source in .s files next to this one (rooftops, swarm,
-raster, tunebox, edges); {name} in them is filled in with a table made here.
+raster, tunebox, edges, tune); {name} in them is filled in with a table made here.
 
 The .prg files are checked in, so building the app doesn't need Python. No
 Commodore code or data is used.
@@ -1125,5 +1125,7 @@ rowh: '''+by([(0x400+40*i)>>8 for i in range(25)]))
 exec(open(os.path.join(os.path.dirname(os.path.abspath(__file__)),'pictures.py')).read())
 B=os.path.dirname(os.path.abspath(__file__))
 tunebox=source('tunebox',**TUNEBOX)
-for n,b in dict(edges=edges,tunebox=tunebox,rooftops=rooftops,swarm=swarm,raster=raster,snake=snake,maze=maze,plasma=plasma,rain=rain).items():
+tune=source('tune',tables=tune_tables(),tints=by(SOUND_TINTS),rowl=by([(0x404+40*i)&255 for i in range(25)]),rowh=by([(0x404+40*i)>>8 for i in range(25)]),
+    foot=scr('SPACE STOPS IT, AND LETS IT GO ON'.center(40)),data=by(tune_data('LANTERNS',LANTERNS,[0,0,1,0,2,1])))
+for n,b in dict(tune=tune,edges=edges,tunebox=tunebox,rooftops=rooftops,swarm=swarm,raster=raster,snake=snake,maze=maze,plasma=plasma,rain=rain).items():
     open(f'{B}/{n}.prg','wb').write(b); print(n,len(b),'bytes, ends at',hex(0x801+len(b)-2))

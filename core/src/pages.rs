@@ -36,7 +36,7 @@ impl Page {
 
 /// Rows of a sheet: one for each line of the C64's picture.
 pub const ROWS: usize = LINES as usize;
-const W: usize = WIDTH;
+pub(crate) const W: usize = WIDTH;
 
 /// Black on white, in the form of the C64's own picture: a set bit is light.
 pub struct Sheet {

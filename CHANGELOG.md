@@ -1,5 +1,16 @@
 # Changes
 
+## 0.8.0: Make a tune
+
+- **Write music for the C64's three voices, and hear it while you write.** "Make a tune" on the menu begins with a tune that plays. Change a note and it is in the music the next time round. There are twelve sounds, from a bass to a snare drum, 16 parts of 32 steps, and a piano on the screen with the letter of each key.
+- **Your tune becomes a program.** Leave with F4, and it is in the list under its name. It plays by itself and shows its notes as it goes. F4, then t, opens it again.
+- **Flashing:** a program that swings more than a quarter of the picture between light and dark more than three times a second is dampened, and what moves in it can still be seen moving. You can switch that off in the pause menu.
+- **Drawings load quicker.** On RUN, eight sprites take 0.7 seconds instead of 5.6, and 64 letters 0.7 instead of 11. Programs with drawings from 0.7.0 still open, and get the quick way when you draw in them again.
+- **No edges is lighter,** and moves better for it: 5 new pictures a second instead of 3.3 on an emulated Precursor, never more than a quarter of a second apart. It has four rows of sprites instead of five and opens the border only where one can pass. Its scroll text says so.
+- **Fixed:** going one picture or step back showed the picture of the moment after it. Now each moment has its own picture, also when you rewind.
+- **Corrected:** the pictures a second in the README and in the notes below, up to 0.7.0, were refreshes of the display, and one picture can take two. The README counts new pictures now.
+- Places saved with 0.1.0 to 0.7.0 open.
+
 ## 0.7.0: Draw your own
 
 - **Draw sprites, letters and a screen, and your BASIC program has them.** F4, then d. When you are done, the drawings are lines of the program: line 0 fetches them, and they lie from line 60000 on, in plain BASIC that you can list and read. SAVE keeps them with it. If the program was running, it starts again with them.

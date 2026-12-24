@@ -6,6 +6,7 @@
 //! * [`keyboard`], [`joystick`]: a C64's inputs from a keyboard without releases
 //! * [`machine`]: frame loop, boot, PRG launch, saved states
 //! * [`disk`], [`prg`]: .d64 and .t64 images, .prg parsing and the TCP import format
+//! * [`maker`]: the screen for tunes
 //! * [`calm`]: holds back pictures that would flash
 //! * [`files`]: files opened by programs, read and written byte by byte
 //! * [`xfer`], [`room`]: receiving a file from the network, and how much may be stored
@@ -32,6 +33,7 @@ pub mod kernal;
 pub mod keyboard;
 pub mod lz;
 pub mod machine;
+pub mod maker;
 pub mod memory;
 pub mod pace;
 pub mod pages;

@@ -2,7 +2,7 @@
 
 A Commodore 64 emulator for [Precursor](https://precursor.dev), built on `precursor-appkit`. It runs PAL machines at full speed on Precursor's one-bit display: sprites, raster interrupts, smooth scrolling, all the picture modes, joysticks, sound, disk images and saved states. It draws a line at a time, and goes cycle by cycle where a program changes something in the middle of one, so split lines and open borders work.
 
-Nine original programs, a BASIC and six games by other people are built in and run straight away. No Commodore ROMs are included. The BASIC was written for this app, from the documented behavior of the language.
+Ten original programs, a BASIC and six games by other people are built in and run straight away. No Commodore ROMs are included. The BASIC was written for this app, from the documented behavior of the language.
 
 Not tested on a real device, and nobody has heard its sound on one. The speeds below were measured on an emulated Precursor.
 
@@ -13,8 +13,9 @@ Not tested on a real device, and nobody has heard its sound on one. The speeds b
 | Rooftops | Run across the town at night, jump the gaps, mind the chimneys and birds. Every night is faster. The best score is kept |
 | Swarm | Thirty of them come down, and from the second wave on some dive at you. The best score is kept |
 | Snake | Arrows or w a s d. An apple is 10 points, every ten apples it gets faster, and a hundred apples win. The best score is kept |
+| Make a tune | Write music for the three voices and hear it while you write. What you make becomes a program that plays by itself, see [Make a tune](#make-a-tune) |
 | Tune box | Seven tunes for the sound chip, and a piano that shows what its three voices play. 1 to 7 pick one, Space the next |
-| No edges | A sunset at sea without a border around it: the ships sail on where a C64's picture normally ends. Space puts the border back |
+| No edges | A sunset at sea without a border around it: the ships sail on where a C64's picture normally ends. Four rows of eight sprites; where they pass, the border is kept from beginning. Space puts it back |
 | Raster show | Color bars, 24 sprites from a chip that has eight, and a line of text that scrolls by pixels |
 | Plasma | Four sine waves added together, in 65 patterns of dots |
 | Maze | Two curved tiles picked at random that always join up. Any key swaps curves for diagonals |
@@ -125,11 +126,24 @@ F4, then d, opens the drawing screen. In the app's BASIC it has three pages, and
 | Both | Arrows move, Space sets or clears a dot, p draws while you move. w a s d push, f mirrors, v turns upside down, e empties, y copies, t puts the copy down, u undoes |
 | Screen | Type. Enter opens all 256 signs, F3 puts down the last one from there again, F2 is the next color. Among the signs, F2 changes the background, F3 the border, e empties the screen, u undoes |
 
-The drawings are ordinary BASIC. Line 0 sets memory aside and calls line 60001, which copies sprites to 14336 and letters to 12288, and prints the screen; `GOSUB 62000` prints it again. They find their DATA by a marker and put the DATA pointer back, so your own READ and DATA work as if they weren't there. Fetching takes a moment: 0.7 seconds for each sprite, 0.2 for each letter, up to 2 for a screen. Your program needs to leave line 0 and the lines from 60000 on alone, and has 10 KB together with its drawings and variables. All eight sprites, half the letters and a full screen take under 7 KB of that. The app says so when they don't fit, and keeps what you drew on the screen.
+The drawings are ordinary BASIC. Line 0 sets memory aside and calls line 60001, which copies sprites to 14336 and letters to 12288, and prints the screen; `GOSUB 62000` prints it again. They find their DATA by a marker and put the DATA pointer back, so your own READ and DATA work as if they weren't there. Fetching takes a moment: 0.4 seconds for one sprite, 0.7 for all eight or for 64 letters, 1 to 2 for a screen. A short machine routine reads the numbers, because BASIC alone would need up to 11 seconds. Your program needs to leave line 0 and the lines from 60000 on alone, and has 10 KB together with its drawings and variables. All eight sprites, half the letters and a full screen take under 7 KB of that. The app says so when they don't fit, and keeps what you drew on the screen.
 
 To show the first sprite: `POKE 53269,1`, then `POKE 53248,X` and `POKE 53249,Y` for its place. The page has the numbers for the others.
 
 In other programs d opens the sprites that the picture chip shows at that moment, only their shapes. What you change is in the program's memory at once, and lasts until it loads or unpacks that shape again. A figure that moves has several shapes, and you change the one you see. With your own ROMs this is all that d does.
+
+## Make a tune
+
+"Make a tune" on the menu opens a tune that is already playing. A part has 32 steps, from top to bottom, for each of the three voices. The arrows go to a step, and the letters on the piano at the bottom write a note there and go on to the next. You hear the change when the music comes to it, or at once if it is stopped.
+
+| Page | Keys |
+|---|---|
+| Notes | z to m and q to u are the piano. Space lets a note go, Backspace clears the step, Enter plays or stops this part, F2 the whole tune. Comma and period pick one of twelve sounds, i puts it on the note that is there, o and p change the octave, k and l go to the part before and after, f copies this part to an empty one, a undoes |
+| Whole tune | F1 opens it. Name, speed, filter, and the order of up to 64 parts out of 16: comma and period change the part at the mark, m makes the tune longer, d takes a part away, r is where it goes on after the end, Enter opens the part |
+
+F4 leaves, and if you changed something the tune is saved in the list of programs under its name. It is a `.prg` of 3 to 6 KB that shows its notes while it plays. In any of your tunes, F4 and then t opens the notes again. A chord is one voice that goes through its notes fifty times a second, as C64 music does it.
+
+The program needs nothing of this app, so it should play on a real C64 too. That is untested.
 
 ## Going back
 
@@ -161,23 +175,25 @@ Under the picture are the three voices (how loud, which note, what shape) and th
 
 The whole 320x200 picture is shown with some of its border. When a program opens the border, 24 more lines appear above and below (not when it is twice as tall). It is shown one C64 pixel to one Precursor pixel, or twice as tall. Sixteen colors become black and white by brightness, in one of three styles: lines, dots, or no grays. Each built-in program starts with the style that suits it, until you pick one. Text keeps its contrast: dark backgrounds are black, letters are solid, and when two colors next to each other would look the same, one of them gives way.
 
-No flashing: when a quarter of the picture or more would change between light and dark more than three times in a second, the app holds the picture until that is over. This also covers programs you import. It follows the usual guideline for flashes, but it is not a medical safeguard.
+**A program that flashes is dampened.** If more than a quarter of the picture swings between light and dark more than three times a second, the last calm picture stays until it is over, and after that the picture changes once a second at most for two seconds. The program goes on meanwhile. The programs here never set it off in the tests. "Flashing" in the pause menu switches it off. It lowers the risk and doesn't replace care, if flashing light can harm you.
 
 ## Speed
 
-Measured with 0.7.0 on an emulated Precursor at 100 MHz, over ten seconds with sound:
+Measured with 0.8.0 on an emulated Precursor at 100 MHz, over ten seconds with sound:
 
-| | Pictures shown a second | Processor used |
+| | New pictures a second | Processor used |
 |---|---|---|
-| Rooftops, running | 16 | 89% |
-| Swarm | 18 | 91% |
-| BASIC, filling the screen with letters | 14 | 73% |
-| Tune box | 18 | 80% |
-| Plasma | 18 | 94% |
-| No edges | 7 | 97% |
-| Raster show | 7 | 97% |
+| Tune box | 16 | 80% |
+| Rooftops | 13 | 88% |
+| BASIC, filling the screen with letters | 13 | 73% |
+| Swarm | 10 | 91% |
+| Plasma | 10 | 93% |
+| No edges | 5 | 96% |
+| Raster show | 3 | 97% |
 
-The machine itself always ran at the full 50 pictures a second, and the sound had no gaps. When there isn't time to show every picture, some are left out, spread evenly: in No edges at most 0.4 seconds passed between two. Working out a picture takes 3 ms at the prompt, 8 to 9 in Rooftops and Swarm and 15 in No edges, of the 20 there are, sound included. Keeping the past takes about 4% of the processor. The rest goes into painting.
+Up to 0.7.0 this table said more, up to 18. It counted how often the display was refreshed, and one new picture can take two refreshes. Now it counts pictures. Counted the same way, 0.7.0 showed 3.3 a second in No edges and 11 in Swarm.
+
+The machine itself always ran at the full 50 pictures a second, and the sound had no gaps. When there isn't time to show every picture, some are left out, spread evenly: in Raster show up to 0.4 seconds pass between two. Working out a picture takes 4 ms at the prompt, 7 to 10 in most programs and 14 in No edges, of the 20 there are, sound included. The rest goes into painting, 20 to 110 ms for a picture. Keeping the past takes about 4% of the processor.
 
 The emulated processor has a perfect cache, so a real device will be slower.
 
@@ -240,6 +256,7 @@ core/src/state.rs, lz.rs, vault.rs                   saved places, packed and st
 core/src/sound.rs, src/sound.rs                      from the sound chip to samples, and to the loudspeaker
 core/src/inside.rs, pages.rs, watch.rs               looking inside: words, pages, what to stop at
 core/src/art.rs, easel.rs                            drawings as BASIC lines, and the screen to draw on
+core/src/maker.rs, core/programs/tune.s              the tune screen, and the program that a tune becomes
 core/src/past.rs, tape.rs                            going back: the whole machine, and only what changed
 core/src/pace.rs                                     how much time is due
 core/src/rom_stub.rs                                 original stand-in font and start screen

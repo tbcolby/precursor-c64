@@ -6,6 +6,7 @@ use std::cell::Cell;
 use c64_core::basic::{samples, Trouble};
 use c64_core::art::No;
 use c64_core::easel::{self, Easel, Press};
+use c64_core::maker::{self, Maker, Tune};
 use c64_core::disk::{Disk, DiskError, Entry};
 use c64_core::inside::{self, Glance};
 use c64_core::joystick::{Feel, FIRE};
@@ -60,6 +61,8 @@ enum Overlay {
     Rewind,
     /// Drawing sprites, letters and a screen.
     Draw,
+    /// The notes of a tune, while it plays.
+    Tune,
     Save,
     Load,
     /// C64 keys that the Precursor doesn't have.
@@ -91,6 +94,7 @@ enum Pause {
     Rewind,
     Inside,
     Draw,
+    Tune,
     Save,
     Load,
     Arrows,
@@ -354,6 +358,9 @@ pub struct App {
     small: Vec<Option<Vec<u8>>>,
     /// What is being drawn, and what to do with it, under the program's name.
     easel: Option<Box<Easel>>,
+    /// The tune screen, and the stored program that its tune is.
+    maker: Option<Box<Maker>>,
+    tune_key: Option<String>,
     tip: String,
     /// The moment that the next `d` deletes.
     dropping: Option<usize>,
@@ -433,6 +440,8 @@ impl App {
             stale: false,
             small: Vec::new(),
             easel: None,
+            maker: None,
+            tune_key: None,
             tip: String::new(),
             dropping: None,
             colours: Cell::new(cfg!(target_arch = "wasm32")),
@@ -477,7 +486,7 @@ impl App {
 
     /// Sound only while the program runs, at its own speed.
     fn hear(&mut self) {
-        let on = self.wants_frames() && self.overlay == Overlay::None && !self.warp && self.hurry == 0 && self.loud != Loud::Off;
+        let on = self.wants_frames() && self.overlay != Overlay::Rewind && !self.warp && self.hurry == 0 && self.loud != Loud::Off;
         {
             let mut s = self.speaker.synth();
             s.loud = self.loud;
@@ -499,7 +508,7 @@ impl App {
 
     /// Frames are pumped only while the machine runs in the foreground.
     pub fn wants_frames(&self) -> bool {
-        let runs = self.overlay == Overlay::None && !self.pace.held();
+        let runs = matches!(self.overlay, Overlay::None | Overlay::Tune) && !self.pace.held();
         let winds = self.overlay == Overlay::Rewind && (self.roll_until > 0 || self.stale);
         self.mode == Mode::Running && self.foreground && (runs || winds)
     }
@@ -599,12 +608,12 @@ impl App {
     #[allow(dead_code)]
     pub fn peek(&self) -> String {
         match self.machine.as_ref().filter(|_| self.mode == Mode::Running) {
-            Some(m) => inside::report(m, self.name(self.running).unwrap_or_default(), self.pace.held() || self.overlay != Overlay::None),
+            Some(m) => inside::report(m, self.name(self.running).unwrap_or_default(), self.pace.held() || !matches!(self.overlay, Overlay::None | Overlay::Tune)),
             None => "{}".into(),
         }
     }
 
-    /// "look" opens the insides, held, and "draw" the drawing screen. "pause", "go", "back" (a tenth of a second,
+    /// "look" opens the insides, held, "draw" the drawing screen, and "tune" the notes of a tune. "pause", "go", "back" (a tenth of a second,
     /// or one step that was taken by hand), and while it is held "step" (an instruction) and "frame".
     #[allow(dead_code)]
     pub fn poke(&mut self, what: &str) -> bool {
@@ -638,6 +647,13 @@ impl App {
                     self.screen.flush();
                 }
             }
+            "tune" => {
+                if !self.has_tune() {
+                    return false;
+                }
+                self.open_maker();
+            }
+            "go" if self.overlay == Overlay::Tune => self.pace.go(self.clock.elapsed_ms()),
             "go" => {
                 self.pace.go(self.clock.elapsed_ms());
                 self.go_on();
@@ -729,7 +745,7 @@ impl App {
             Item::Imported(i) if self.deleting == Some(i) => {
                 format!("Press d again to delete {} and its saved games. Any other key keeps it.", self.game_list[i])
             }
-            Item::Imported(_) => "You imported this. d deletes it.".into(),
+            Item::Imported(_) => "You made this, or imported it. d deletes it.".into(),
             Item::Import => format!("Send a .prg, .t64 or .d64 file from a computer on the same network (port {}).", import::PORT),
             Item::Prompt if self.has_roms => "The C64 as it starts, with your BASIC and KERNAL.".into(),
             Item::Prompt => "Type a program and run it. This BASIC was written for this app, and there are six short programs on its disk.".into(),
@@ -924,6 +940,7 @@ impl App {
             None => {}
         }
         self.running = item;
+        self.tune_key = None;
         self.warp = false;
         self.hurry = 0;
         self.played = 0;
@@ -986,6 +1003,9 @@ impl App {
         match data {
             None => self.open_files(),
             Some(d) => self.launch(&name, &d),
+        }
+        if matches!(item, Item::Builtin(i) if Some(i) == programs::find("tune")) {
+            self.open_maker();
         }
     }
 
@@ -1167,6 +1187,8 @@ impl App {
 
     fn stop_running(&mut self) {
         self.status.clear();
+        self.keep_tune();
+        self.maker = None;
         self.keep_disk();
         self.autosave();
         self.mode = Mode::Menu;
@@ -1297,7 +1319,7 @@ impl App {
                 // A picture that takes long to paint waits until the program has
                 // caught up, but not for ever.
                 draw &= !late || i == frames || now >= self.shown + LONGEST_WAIT_MS;
-                let draw = draw && (i == frames || late);
+                let draw = draw && (i == frames || late) && self.overlay != Overlay::Tune;
                 let whole = match &mut self.past {
                     Some(p) => p.run_frame(m, draw),
                     None => m.run_frame(draw),
@@ -1313,6 +1335,14 @@ impl App {
                     break;
                 }
             }
+        }
+        if self.overlay == Overlay::Tune {
+            if let (Some(k), Some(m)) = (&mut self.maker, &self.machine) {
+                if k.look(m) && draw {
+                    self.draw_maker(false);
+                }
+            }
+            return;
         }
         // The first time a program is seen reading a joystick, be one.
         let guess = m.guessed_port();
@@ -1559,17 +1589,7 @@ impl App {
     }
 
     fn key_easel(&mut self, key: Key) {
-        let press = match key {
-            Key::Up => Press::Up,
-            Key::Down => Press::Down,
-            Key::Left => Press::Left,
-            Key::Right => Press::Right,
-            Key::Enter => Press::Enter,
-            Key::F(n) => Press::F(n),
-            k if k.is_back() => Press::Back,
-            Key::Char(c) => Press::Char(c),
-            _ => return,
-        };
+        let Some(press) = press(key) else { return };
         let Some(e) = &mut self.easel else { return };
         let example = key == Key::Char('x') && e.page == easel::Page::Sprites && !e.shapes_only;
         let page = (e.page, e.rows());
@@ -1666,6 +1686,131 @@ impl App {
         } else {
             self.screen.flush();
         }
+    }
+
+    // ---- tunes -----------------------------------------------------------------------
+
+    /// Is it a program that the tune screen made, or can make another of?
+    fn has_tune(&self) -> bool { self.machine.as_ref().is_some_and(|m| Tune::of(m).is_some()) }
+
+    fn open_maker(&mut self) {
+        let Some(m) = self.machine.as_mut() else { return };
+        let Some(tune) = Tune::of(m) else { return };
+        m.release_all();
+        if let Some(p) = self.past.as_mut() {
+            p.keep(m); // Rewind undoes all of it
+        }
+        self.maker = Some(Box::new(Maker::new(tune, m)));
+        self.tune_key = if let Item::Imported(i) = self.running { self.game_list.get(i).cloned() } else { self.tune_key.take() };
+        self.close_look();
+        self.status.clear();
+        self.overlay = Overlay::Tune;
+        // It plays on, if it does.
+        self.pace.go(self.clock.elapsed_ms());
+        self.hear();
+        self.draw_maker(true);
+    }
+
+    fn key_maker(&mut self, key: Key) {
+        let (Some(p), Some(k), Some(m)) = (press(key), &mut self.maker, &mut self.machine) else { return };
+        let page = k.page;
+        let stays = k.press(p);
+        if !stays {
+            k.leave();
+        }
+        k.give(m);
+        if !stays {
+            return self.close_maker();
+        }
+        let full = page != k.page;
+        self.draw_maker(full);
+    }
+
+    /// Save it as a program, if it is another one now, and go on.
+    fn close_maker(&mut self) {
+        self.keep_tune();
+        self.maker = None;
+        self.pace.go(self.clock.elapsed_ms());
+        self.go_on();
+        self.draw_running();
+    }
+
+    fn keep_tune(&mut self) {
+        let Some(k) = self.maker.as_mut().filter(|k| k.changed()) else { return };
+        let Some(player) = programs::find("tune").map(|i| BUILTINS[i].prg) else { return };
+        let name = Some(k.tune.name()).filter(|n| !n.is_empty()).unwrap_or("TUNE".into());
+        let old = self.tune_key.clone();
+        // Another program of that name stays as it is.
+        let free = |n: &String| old.as_ref() == Some(n) || !self.game_list.contains(n);
+        let mut key = name.clone();
+        for n in 2..99 {
+            if free(&key) {
+                break;
+            }
+            key = format!("{name} {n}");
+        }
+        let file = k.tune.program(player);
+        self.count_room();
+        let ok = room::fits(file.len(), self.left.get()) && Kept(&self.games, &self.left).write(&key, &file);
+        if !ok {
+            self.tip = format!("Your tune plays on, but it couldn't be saved. {NO_ROOM}");
+            return;
+        }
+        if let Some(k) = &mut self.maker {
+            k.saved();
+        }
+        if let Some(old) = old.filter(|o| *o != key) {
+            // It has another name now.
+            self.games.delete(&old).ok();
+        }
+        self.tip = format!("Saved: {key} is in the list of programs now, and plays by itself. F4, then t, changes it.");
+        self.tune_key = Some(key.clone());
+        // The list is in another order now.
+        let ran = matches!(self.running, Item::Imported(_));
+        self.reload();
+        if let (true, Some(i)) = (ran, self.game_list.iter().position(|g| *g == key)) {
+            self.running = Item::Imported(i);
+        }
+    }
+
+    fn draw_maker(&mut self, full: bool) {
+        let Some(k) = &self.maker else { return };
+        let mut sheet = Sheet::new();
+        k.draw(&mut sheet);
+        let (s, size, top) = (&self.screen, self.screen.size(), ROW + 6);
+        if full {
+            self.on_screen = None;
+            s.clear();
+            self.painter.wiped(true);
+            for (x, page, name) in [(6, maker::Page::Notes, "notes"), (66, maker::Page::Tune, "whole tune")] {
+                s.text_in(Point::new(x + 4, 3), Point::new(x + 90, 3 + ROW), GlyphStyle::Small, name);
+                if page == k.page {
+                    s.frame(Point::new(x, 2), Point::new(x + if x == 6 { 46 } else { 76 }, 1 + ROW), 1);
+                }
+            }
+        }
+        put(s, &mut self.painter, &sheet.bits, top, 1);
+        let bold = s.line_height(GlyphStyle::Bold);
+        let y = top + k.rows() as isize + 4;
+        let (title, help) = (k.title(), k.help());
+        if full || self.under.first() != Some(&title) {
+            s.fill(Point::new(0, y), Point::new(size.x - 1, y + bold - 1), PixelColor::Light);
+            s.text_in(Point::new(6, y), Point::new(size.x - 1, y + bold), GlyphStyle::Bold, &title);
+        }
+        let bottom = size.y - s.line_height(GlyphStyle::Small) - 6;
+        if full || self.under.get(1) != Some(&help) {
+            s.fill(Point::new(0, y + bold + 2), Point::new(size.x - 1, bottom - 1), PixelColor::Light);
+            s.para(y + bold + 4, bottom, GlyphStyle::Small, &help);
+        }
+        self.under = vec![title, help];
+        if full {
+            s.footer(k.hint());
+            self.flush_page();
+        } else {
+            self.screen.flush();
+        }
+        self.shown = self.clock.elapsed_ms();
+        self.pending = false;
     }
 
     // ---- saved moments -------------------------------------------------------------
@@ -2138,6 +2283,9 @@ impl App {
 
     fn pause_items(&self) -> Vec<Pause> {
         let mut v = vec![Pause::Resume, Pause::Rewind, Pause::Inside, Pause::Draw, Pause::Save, Pause::Load, Pause::Arrows];
+        if self.has_tune() {
+            v.insert(1, Pause::Tune);
+        }
         if self.stick != Stick::Keys {
             v.extend([Pause::Feel, Pause::Autofire]);
         }
@@ -2160,6 +2308,7 @@ impl App {
                     Pause::Rewind => "Rewind (r)".into(),
                     Pause::Inside => "Look inside (i)".into(),
                     Pause::Draw => "Draw (d)".into(),
+                    Pause::Tune => "Change the tune (t)".into(),
                     Pause::Save => "Save this moment (s)".into(),
                     Pause::Load => "Go to a saved moment (l)".into(),
                     Pause::Arrows => format!("Arrows: {}", self.stick.name()),
@@ -2178,7 +2327,7 @@ impl App {
                     Pause::Leave => "Back to the programs".into(),
                 })
                 .collect(),
-            Overlay::Save | Overlay::Load | Overlay::Rewind | Overlay::Draw => Vec::new(),
+            Overlay::Save | Overlay::Load | Overlay::Rewind | Overlay::Draw | Overlay::Tune => Vec::new(),
             Overlay::Keys => (1..=8)
                 .map(|n| format!("F{n}"))
                 .chain(EXTRA_KEYS.iter().map(|k| k.0.to_string()))
@@ -2225,6 +2374,7 @@ impl App {
                     "Sprites, letters and a screen of your own. They go into your BASIC program as lines, and are saved with it.".into()
                 }
                 Some(Pause::Draw) => "The program's own sprites. Change one, and it goes on with yours.".into(),
+                Some(Pause::Tune) => "Its notes, sounds and parts. You hear what you change.".into(),
                 Some(Pause::Below) => "The three voices and the eight sprites, live, where there is room for them.".into(),
                 Some(Pause::Flashes) if self.flashes => {
                     "Now a program may flash as fast as it likes. Fast flashing can set off seizures in some people. The same row in the pause menu dampens it again.".into()
@@ -2259,6 +2409,7 @@ impl App {
         let n = self.overlay_labels().len();
         match key {
             Key::Up | Key::Down => self.over.step(if key == Key::Up { -1 } else { 1 }, n, self.visible_rows),
+            Key::Char('t') if self.overlay == Overlay::Pause && self.has_tune() => self.pause_pick(Pause::Tune),
             Key::Char(c @ ('i' | 'r' | 's' | 'l' | 'd')) if self.overlay == Overlay::Pause => {
                 self.pause_pick(match c {
                     'i' => Pause::Inside,
@@ -2338,6 +2489,10 @@ impl App {
             }
             Pause::Draw => {
                 self.open_easel();
+                return;
+            }
+            Pause::Tune => {
+                self.open_maker();
                 return;
             }
             Pause::Save | Pause::Load => self.open_moments(p == Pause::Save),
@@ -2476,6 +2631,7 @@ impl App {
         match self.mode {
             _ if self.overlay == Overlay::Rewind => self.key_rewind(key),
             _ if self.overlay == Overlay::Draw => self.key_easel(key),
+            _ if self.overlay == Overlay::Tune => self.key_maker(key),
             _ if matches!(self.overlay, Overlay::Save | Overlay::Load) => self.key_moments(key),
             _ if self.overlay != Overlay::None => {
                 self.key_overlay(key);
@@ -2611,6 +2767,7 @@ impl App {
         match self.overlay {
             Overlay::Rewind => return self.draw_rewind(true),
             Overlay::Draw => return self.draw_easel(true),
+            Overlay::Tune => return self.draw_maker(true),
             Overlay::Save | Overlay::Load => return self.draw_moments(true),
             _ => {}
         }
@@ -2712,6 +2869,7 @@ impl App {
         let title = self.name(self.running).unwrap_or_default().to_string();
         let (about, keys) = match self.running {
             Item::Builtin(i) => (BUILTINS[i].about, BUILTINS[i].keys),
+            Item::Imported(_) if self.has_tune() => (self.status.as_str(), "A tune that plays by itself. F4, then t, opens its notes."),
             Item::Imported(_) => (self.status.as_str(), "F1 and F2 are the C64's F1 and F3. The menu has the other keys, saving, and settings."),
             _ if self.has_roms => (
                 "Type a line and press Enter. For a start: 10 PRINT \"HELLO \"; then 20 GOTO 10 and RUN.",
@@ -2866,6 +3024,21 @@ impl App {
         };
         put(&self.screen, &mut self.painter, bits, 0, zoom)
     }
+}
+
+/// A key, as the drawing and the tune screen want it.
+fn press(key: Key) -> Option<Press> {
+    Some(match key {
+        Key::Up => Press::Up,
+        Key::Down => Press::Down,
+        Key::Left => Press::Left,
+        Key::Right => Press::Right,
+        Key::Enter => Press::Enter,
+        Key::F(n) => Press::F(n),
+        k if k.is_back() => Press::Back,
+        Key::Char(c) => Press::Char(c),
+        _ => return None,
+    })
 }
 
 /// Paint what is different from what is on the screen, `top` below its upper end.
