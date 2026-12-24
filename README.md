@@ -283,4 +283,4 @@ capture.py                                           Renode capture sequence (no
 
 ## Author
 
-Tyler Colby, [Colby's Data Movers, LLC](https://colbysdatamovers.com). Licensed under the Apache License, Version 2.0 (see [LICENSE](LICENSE)).
+Tyler Colby, [Colby's Data Movers, LLC](https://colbysdatamovers.com). Licensed under the Apache License, Version 2.0 (see [LICENSE](LICENSE)). The wild wood (`core/programs/wildwood.prg`) belongs to 7 Bridges Records and is not covered by that license: see [its own notice](core/programs/wildwood.LICENSE).
