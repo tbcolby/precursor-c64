@@ -1013,5 +1013,68 @@ lamps=source('lamps',player=player(['boats','sun'],['catch','tick','lost','wave'
   tout=line40('A GUST! YOUR LIGHT IS OUT'),tover=line40('NO FLAME LEFT. GAME OVER'),tbest=line40('NO FLAME LEFT. A NEW BEST!'),tdone=line40('THE TOWN IS LIT. ON TO THE NEXT')).items()),
  rowl=lo(rows(1,11,80,0x402)),rowh=hi(rows(1,11,80,0x402)),levl=lo([TWAT+100*i for i in range(6)]),levh=hi([TWAT+100*i for i in range(6)]),
  tiles=by(HT),sprites=by(sum((tall(a) for a in MEN),[])),levels=by(sum(TOWNS,[])))
-if os.environ.get('TOWNS'):
-    for s,n in ((3,5),(11,6),(7,6),(19,7),(23,8)): print('\n'.join(''.join(l) for l in town(s,n)),'\n')
+# ---- Party ----
+PSHAPE=0x3900
+def table(f):
+    """Where eight balls are at 64 moments: f gives x, y from -1 to 1 and which are near."""
+    xs=[];ys=[]
+    for n in range(8):
+        for s in range(64):
+            x,y,z=f(n,s*math.tau/64)
+            xs.append(round(86+x*56)); ys.append(round(46-y*44)|(128 if z>0 else 0))
+    assert max(xs)<166 and min(xs)>12 and max(v&127 for v in ys)<=92,(max(xs),min(xs))
+    return xs+ys
+def cube(n,a):
+    x,y,z=[1 if n>>b&1 else -1 for b in range(3)]
+    x,z=x*math.cos(a)-z*math.sin(a),x*math.sin(a)+z*math.cos(a)
+    b=.5+.35*math.sin(a); y,z=y*math.cos(b)-z*math.sin(b),y*math.sin(b)+z*math.cos(b)
+    k=.56/(1-.13*z); return x*k,y*k,z
+def ring(n,a):
+    b=n*math.tau/8+a; x,y,z=math.cos(b),0,math.sin(b); c=.5+.9*math.sin(a)
+    return x*.95,z*math.sin(c)*.9,z*math.cos(c)
+def heart(n,a):
+    b=(n*math.tau/8+a)%math.tau; return 16*math.sin(b)**3/18,(13*math.cos(b)-5*math.cos(2*b)-2*math.cos(3*b)-math.cos(4*b))/18,1
+def wave(n,a): return -1+n*2/7,.8*math.sin(a*2+n*.8),math.cos(a*2+n*.8)
+def near(px,py,a,b):
+    dx,dy=b[0]-a[0],b[1]-a[1]; l=dx*dx+dy*dy or 1; t=max(0,min(1,((px-a[0])*dx+(py-a[1])*dy)/l)); return math.hypot(px-a[0]-t*dx,py-a[1]-t*dy)
+def dancer(k):
+    """One of 16 pictures of somebody dancing, 48 by 42 dots, as four sprites."""
+    a=k*math.tau/16; s=math.sin(a); c2=abs(math.cos(a))
+    dip=3*c2; hip=(24+3*s,24+dip*.8); neck=(24-2*s,12+dip*.6); head=(24-3.2*s,6+dip*.6)
+    L=[]
+    for side in (-1,1):
+        foot=(24+side*8,40) if side*s<.15 else (24+side*(8+3*side*s),40-5*side*s)
+        knee=((hip[0]+foot[0])/2+side*(3+2*c2),(hip[1]+foot[1])/2-1)
+        L+=[((hip[0]+side*2,hip[1]),knee,2.1),(knee,foot,1.8),(foot,(foot[0]+side*3,foot[1]),1.4)]
+        up=math.sin(a+(0 if side<0 else math.pi)); elbow=(neck[0]+side*(9+c2),neck[1]+4-5*up); hand=(elbow[0]+side*(3-3*up*up),elbow[1]-3-6*up)
+        L+=[((neck[0]+side*3,neck[1]+2),elbow,1.7),(elbow,hand,1.4)]
+    L+=[((neck[0],neck[1]+3),hip,4.2),(hip,(hip[0],hip[1]+2),4.4)]
+    out=[]
+    for oy in (0,21):
+        for ox in (0,24):
+            for y in range(21):
+                r=0
+                for x in range(24):
+                    px,py=x+ox+.5,y+oy+.5
+                    r=r<<1|bool(math.hypot(px-head[0],py-head[1])<4.4 or any(near(px,py,p,q)<w for p,q,w in L))
+                out+=[r>>16,r>>8&255,r&255]
+            out.append(0)
+    return out
+def disc(rad,cx,cy):
+    v=[]
+    for y in range(21):
+        r=0
+        for x in range(24):
+            d=math.hypot(x-11.5,y-10); r=r<<1|bool(d<rad and (d>rad-1.4 or not math.hypot(x-cx,y-cy)<rad*.28))
+        v+=[r>>16,r>>8&255,r&255]
+    return v+[0]
+r=random.Random(1982); SKY=[(66 if r.random()<.6 else 67) if r.random()<.05 and i<440 else 32 for i in range(456)]
+KEYS_=['DEL RET 0 0 0 0 0 0','3 W A 4 Z S E 0','5 R D 6 C F T X','7 Y G 8 B H U V','9 I J 0_ M K O N','+ P L - . : 0 ,','0 * ; 0 0 = 0 /','1 0 0 2 SPC 0 Q 0']
+def sign(k): return dict(DEL=255,RET=254,SPC=32).get(k) or (0 if k=='0' else ord(k[0])-64 if k[0].isalpha() else ord(k[0]))
+PFONT=glyph('######## ........ ........ ........ ........ ........ ........ ........')+[255]*8+glyph('........ ........ ...#.... ........ ........ ........ ........ ........')+glyph('........ ...#.... ..###... ...#.... ........ ........ ........ ........')
+SCENES=[cube,None,heart,ring,None,wave]; SH=[f for f in SCENES if f]
+party=source('party',player=player(['party']),shift='\n'.join(f' lda ${0x658+40*i+1:04x},x\n sta ${0x658+40*i:04x},x' for i in range(8)).strip(),
+ dance=str(0x2800//64),ball=str(0x3800//64),at='2800',signs=by([sign(k) for l in KEYS_ for k in l.split()]),
+ shapes=','.join('255' if f is None else str((PSHAPE>>8)+4*SH.index(f)) for f in SCENES),bandl=lo([a+39 for a in rows(15,8)]),bandh=hi([a+39 for a in rows(15,8)]),
+ hint=line40('TYPE, AND THE BIG LETTERS SAY IT'),words=scr('     TONIGHT: EIGHT BALLS, TWO DANCERS AND YOU...   TYPE YOUR NAME!      '),sky=by(SKY),tiles=by(PFONT+[0]*(256-len(PFONT))),
+ sprites=by(sum((dancer(k) for k in range(16)),[])+disc(8.2,8,7)+disc(10.4,7.5,6)),tables=f' .org ${PSHAPE:04x}\n'+by(sum((table(f) for f in SH),[])))

@@ -1128,5 +1128,5 @@ B=os.path.dirname(os.path.abspath(__file__))
 tunebox=source('tunebox',**TUNEBOX)
 tune=source('tune',tables=tune_tables(),tints=by(SOUND_TINTS),rowl=by([(0x404+40*i)&255 for i in range(25)]),rowh=by([(0x404+40*i)>>8 for i in range(25)]),
     foot=scr('SPACE STOPS IT, AND LETS IT GO ON'.center(40)),data=by(tune_data('LANTERNS',LANTERNS,[0,0,1,0,2,1])))
-for n,b in dict(lamps=lamps,skates=skates,tune=tune,edges=edges,tunebox=tunebox,rooftops=rooftops,swarm=swarm,raster=raster,snake=snake,maze=maze,plasma=plasma,rain=rain).items():
+for n,b in dict(party=party,lamps=lamps,skates=skates,tune=tune,edges=edges,tunebox=tunebox,rooftops=rooftops,swarm=swarm,raster=raster,snake=snake,maze=maze,plasma=plasma,rain=rain).items():
     open(f'{B}/{n}.prg','wb').write(b); print(n,len(b),'bytes, ends at',hex(0x801+len(b)-2))

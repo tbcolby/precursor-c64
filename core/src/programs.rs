@@ -70,8 +70,8 @@ pub struct Item {
 }
 
 /// Names that never change, in the order of [`BUILTINS`].
-const IDS: [&str; 18] =
-    ["snake", "maze", "plasma", "rain", "rooftops", "swarm", "raster", "dreadcastle", "gladsheim", "quattro", "2048", "teleporter", "trex", "tunebox", "edges", "tune", "skates", "lamps"];
+const IDS: [&str; 19] =
+    ["snake", "maze", "plasma", "rain", "rooftops", "swarm", "raster", "dreadcastle", "gladsheim", "quattro", "2048", "teleporter", "trex", "tunebox", "edges", "tune", "skates", "lamps", "party"];
 
 /// The machine without a program: a BASIC to write one in.
 pub const BASIC: Item = Item {
@@ -129,7 +129,7 @@ impl Best {
 }
 
 /// The order of the programs on the menu. Their numbers never change.
-pub const MENU: &[usize] = &[4, 5, 17, 16, 0, 15, 13, 14, 6, 2, 1, 3];
+pub const MENU: &[usize] = &[4, 5, 17, 16, 0, 18, 15, 13, 14, 6, 2, 1, 3];
 /// The same for the games by others.
 pub const GAMES: &[usize] = &[8, 7, 12, 9, 10, 11];
 
@@ -372,6 +372,16 @@ pub static BUILTINS: &[Builtin] = &[
         best: Some(Best { at: 0x02A8, len: 5 }),
         port: Some(1),
         feel: Feel::Tap,
+        by: None,
+    },
+    Builtin {
+        name: "Party",
+        about: "Eight balls that make shapes, two dancers who keep time with the tune, and letters a third of the screen high. Type a name, and they say that instead.",
+        keys: "Type something. Return brings the first words back",
+        prg: include_bytes!("../programs/party.prg"),
+        best: None,
+        port: None,
+        feel: Feel::Hold,
         by: None,
     },
 ];
@@ -778,8 +788,8 @@ mod tests {
                         if r[0xC000 + p] == 1 { goal = Some(p); break; }
                         if near(p) * 3 > safe.0 + n && n < 9 { safe = (near(p) * 3 - n, Some(p)); }
                     }
-                    for d in 0..4 {
-                        let q = p.wrapping_add_signed(D[d]);
+                    for (d, by) in D.iter().enumerate() {
+                        let q = p.wrapping_add_signed(*by);
                         if r[0xC000 + q] < 4 && q != at && from[q].is_none() && near(q) >= keep {
                             from[q] = Some((p, d));
                             now.push_back((q, n + 1));
@@ -802,6 +812,47 @@ mod tests {
         while m.bus.ram[0x12] == 1 { m.frame(); }
         wait(&mut m, 20);
         if m.bus.ram[0x12] == 4 { assert_eq!(score(&m, 0x2A8), score(&m, 0x2B0)); }
+        assert_eq!(m.halt_reason(), None);
+    }
+
+    /// The large letters, read off the screen as they come in: eight columns of the font each.
+    #[test]
+    fn the_party_says_what_is_typed() {
+        let mut m = start("Party");
+        wait(&mut m, 5);
+        let font = m.bus.ram[0x2000..0x2200].to_vec();
+        let said = |m: &mut Machine, frames: u32| {
+            let (mut columns, mut last) = (Vec::new(), m.bus.ram[0x15]);
+            for _ in 0..frames {
+                m.frame();
+                // The fine place goes back up when a new column has come in.
+                if m.bus.ram[0x15] > last {
+                    columns.push((0..8).fold(0u8, |v, y| v << 1 | (m.bus.ram[0x658 + y * 40 + 39] == 65) as u8));
+                }
+                last = m.bus.ram[0x15];
+            }
+            let shape = |c: usize| (0..8).map(|x| (0..8).fold(0u8, |v, y| v << 1 | font[c * 8 + y] >> (7 - x) & 1)).collect::<Vec<_>>();
+            let mut text = String::new();
+            let mut at = 0;
+            while at + 8 <= columns.len() {
+                match (0..64).find(|&c| c != 32 && shape(c) == columns[at..at + 8]) {
+                    Some(c) => { text.push(if c < 27 { (c as u8 + 64) as char } else { c as u8 as char }); at += 8; }
+                    None => { if !text.ends_with(' ') { text.push(' '); } at += 1; }
+                }
+            }
+            text
+        };
+        let first = said(&mut m, 700);
+        assert!(first.contains("TONIGHT:"), "{first}");
+        typed(&mut m, "hi bo x7");
+        let own = said(&mut m, 700);
+        assert!(own.contains("HI BO X7 HI BO X7"), "{own}");
+        m.press_char('\u{8}');
+        let less = said(&mut m, 700);
+        assert!(less.trim_end().ends_with("HI BO X") || less.contains("HI BO X HI"), "{less}");
+        m.press_char('\r');
+        let again = said(&mut m, 900);
+        assert!(again.contains("TONIGHT:"), "{again}");
         assert_eq!(m.halt_reason(), None);
     }
 

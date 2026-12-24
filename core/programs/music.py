@@ -103,6 +103,21 @@ tune('glass','SLOW GLASS',12,('low',14,7,12,1),[
  x1='ipad :16 c4 b3',x2=':16 a3 g3',x3=':16 f3 a3',x4=':16 g#3 b3',
  g1='ibell :4 e4 a4 c5 b4 :8 e4 g4',g2=':4 c5 a4 f4 a4 :16 e4',g3=':4 a4 f4 d4 f4 :8 a4 c5',g4=':4 b4 g#4 e4 g#4 :16 b4',g5=':4 a4 c5 e5 c5 :16 g4',g6=':4 d5 b4 g#4 b4 :16 e4')
 
+# For the party: four on the floor.
+tune('party','LIGHTS ON',6,('low',9,2,40,1),[
+ 'b1 b2 b3 b4','c1 c2 c3 c4 c1 c2 c3 c5','z z z z m1 m2 m3 m4 m1 m2 m5 m6 n1 n2 n3 n4'],
+ z=':16 .',
+ b1='ikick :1 c3 ibass a1 a2 a1 isnare c5 ibass a1 a2 a1 ikick c3 ibass a1 a2 a1 isnare c5 ibass a1 g1 a1',
+ b2='ikick :1 c3 ibass f1 f2 f1 isnare c5 ibass f1 f2 f1 ikick c3 ibass f1 f2 f1 isnare c5 ibass f1 e1 f1',
+ b3='ikick :1 c3 ibass c2 c3 c2 isnare c5 ibass c2 c3 c2 ikick c3 ibass c2 c3 c2 isnare c5 ibass c2 b1 c2',
+ b4='ikick :1 c3 ibass g1 g2 g1 isnare c5 ibass g1 g2 g1 ikick c3 ibass g1 g2 g1 isnare c5 isnare c5 c5 c5',
+ c1='iminor :2 . a3 . a3 . a3 :1 . a3 :2 a3',c2='imajor :2 . f3 . f3 . f3 :1 . f3 :2 f3',c3='imajor :2 . c4 . c4 . c4 :1 . c4 :2 c4',
+ c4='imajor :2 . g3 . g3 . g3 :1 . g3 :2 g3',c5='imajor :2 . g3 . g3 :1 g3 g3 g3 g3 g3 g3 g3 g3',
+ m1='ilead :3 e4 a4 :2 b4 :3 c5 b4 :2 a4',m2=':3 a4 g4 :2 f4 :6 a4 :2 .',m3=':3 g4 e4 :2 g4 :3 c5 d5 :2 e5',m4=':3 d5 b4 :2 g4 :6 b4 :2 .',
+ m5=':3 e5 d5 :2 c5 :3 g4 c5 :2 e5',m6=':3 d5 c5 :2 b4 :6 g4 :2 .',
+ n1='ipluck :1 a4 c5 e5 a5 e5 c5 a4 c5 e5 a5 e5 c5 a4 e4 a4 c5',n2=':1 a4 c5 f5 a5 f5 c5 a4 c5 f5 a5 f5 c5 a4 f4 a4 c5',
+ n3=':1 g4 c5 e5 g5 e5 c5 g4 c5 e5 g5 e5 c5 g4 e4 g4 c5',n4=':1 g4 b4 d5 g5 d5 b4 g4 b4 d5 g5 d5 b4 :4 g4')
+
 G=1
 def slide(w,a,b,n): return [(w|G,round(256*(a+(b-a)*i/max(1,n-1)))) for i in range(n)]
 def seq(w,notes,each): return [(w|G,FQ[note(n)]) for n in notes.split() for _ in range(each)]

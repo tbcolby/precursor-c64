@@ -132,7 +132,7 @@ const LOOKS: [Option<Style>; 4] = [None, Some(Style::Solid), Some(Style::Dots), 
 /// Pages of the credits.
 const CREDITS: usize = 2;
 /// This many programs at the start of the menu are games.
-const OWN_GAMES: usize = 3;
+const OWN_GAMES: usize = 5;
 /// Names the import that is being written.
 const HALF: &str = "_import";
 /// The voices and sprites under the picture are looked at this often.

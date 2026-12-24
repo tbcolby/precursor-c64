@@ -1,5 +1,13 @@
 # Changes
 
+## 0.9.0: Two games and a party
+
+- **Skates.** Catch all the stars on the ice. You slide until something is in the way, so think first. Thirty levels, from four moves to twenty-two. Each says in how few moves it can be done, and that is true: a program looked at every shorter way. Space takes a move back, as many as you like.
+- **Lamplighter.** Walk the town at dusk and light every lamp. Gusts of wind go about and blow them out, and you too if they catch you. Five towns, and more wind every night.
+- **Party.** A demo to show to friends: eight balls that turn from a cube into a heart, a ring and a wave, two dancers who keep time with the tune, and letters a third of the screen high. Type a name, and they say it.
+- **Fixed:** Snake began faster than it should, its tune ran away with it, and each apple could trip the tune.
+- Places saved with 0.1.0 to 0.8.0 open.
+
 ## 0.8.0: Make a tune
 
 - **Write music for the C64's three voices, and hear it while you write.** "Make a tune" on the menu begins with a tune that plays. Change a note and it is in the music the next time round. There are twelve sounds, from a bass to a snare drum, 16 parts of 32 steps, and a piano on the screen with the letter of each key.

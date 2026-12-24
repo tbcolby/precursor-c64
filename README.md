@@ -2,7 +2,7 @@
 
 A Commodore 64 emulator for [Precursor](https://precursor.dev), built on `precursor-appkit`. It runs PAL machines at full speed on Precursor's one-bit display: sprites, raster interrupts, smooth scrolling, all the picture modes, joysticks, sound, disk images and saved states. It draws a line at a time, and goes cycle by cycle where a program changes something in the middle of one, so split lines and open borders work.
 
-Ten original programs, a BASIC and six games by other people are built in and run straight away. No Commodore ROMs are included. The BASIC was written for this app, from the documented behavior of the language.
+Thirteen original programs, a BASIC and six games by other people are built in and run straight away. No Commodore ROMs are included. The BASIC was written for this app, from the documented behavior of the language.
 
 Not tested on a real device, and nobody has heard its sound on one. The speeds below were measured on an emulated Precursor.
 
@@ -12,7 +12,10 @@ Not tested on a real device, and nobody has heard its sound on one. The speeds b
 |---|---|
 | Rooftops | Run across the town at night, jump the gaps, mind the chimneys and birds. Every night is faster. The best score is kept |
 | Swarm | Thirty of them come down, and from the second wave on some dive at you. The best score is kept |
+| Lamplighter | Walk the town and light every lamp, while gusts of wind blow them out again, and you too if they catch you. Five towns, more wind each night. The best score is kept |
+| Skates | Catch all the stars on the ice. You slide until something is in the way. Thirty levels, and each says in how few moves it can be done. Space takes moves back. How far you came is kept |
 | Snake | Arrows or w a s d. An apple is 10 points, every ten apples it gets faster, and a hundred apples win. The best score is kept |
+| Party | Eight balls that make shapes, two dancers in time with the tune, and letters a third of the screen high. Type a name, and they say it |
 | Make a tune | Write music for the three voices and hear it while you write. What you make becomes a program that plays by itself, see [Make a tune](#make-a-tune) |
 | Tune box | Seven tunes for the sound chip, and a piano that shows what its three voices play. 1 to 7 pick one, Space the next |
 | No edges | A sunset at sea without a border around it: the ships sail on where a C64's picture normally ends. Four rows of eight sprites; where they pass, the border is kept from beginning. Space puts it back |
@@ -21,7 +24,7 @@ Not tested on a real device, and nobody has heard its sound on one. The speeds b
 | Maze | Two curved tiles picked at random that always join up. Any key swaps curves for diagonals |
 | Rain | Letters falling down forty columns |
 
-Their 6502 source is in `core/programs`, with the small assembler that turns it into the `.prg` files (`python3 core/programs/build.py`). They run without any ROMs.
+Their 6502 source is in `core/programs`, with the small assembler that turns it into the `.prg` files (`python3 core/programs/build.py`). They run without any ROMs. `skates.py` searched for the levels of Skates and solved them. The tests work out the fewest moves once more, by themselves, and play every level to its end.
 
 ## BASIC
 
@@ -179,15 +182,17 @@ The whole 320x200 picture is shown with some of its border. When a program opens
 
 ## Speed
 
-Measured with 0.8.0 on an emulated Precursor at 100 MHz, over ten seconds with sound:
+Measured with 0.8.0 and 0.9.0 on an emulated Precursor at 100 MHz, over ten seconds with sound:
 
 | | New pictures a second | Processor used |
 |---|---|---|
 | Tune box | 16 | 80% |
+| Lamplighter | 15 | 80% |
 | Rooftops | 13 | 88% |
 | BASIC, filling the screen with letters | 13 | 73% |
 | Swarm | 10 | 91% |
 | Plasma | 10 | 93% |
+| Party | 8 | 94% |
 | No edges | 5 | 96% |
 | Raster show | 3 | 97% |
 
