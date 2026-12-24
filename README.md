@@ -4,7 +4,7 @@ A Commodore 64 emulator for [Precursor](https://precursor.dev), built on `precur
 
 Nine original programs, a BASIC and six games by other people are built in and run straight away. No Commodore ROMs are included. The BASIC was written for this app, from the documented behaviour of the language.
 
-Not tested on a real device, and nobody has heard its sound on one. The speeds below were measured on an emulated Precursor with version 0.1.0, before there was sound.
+Not tested on a real device, and nobody has heard its sound on one. The speeds below were measured on an emulated Precursor.
 
 ## Programs
 
@@ -79,7 +79,7 @@ While a program runs:
 
 | Key | Does |
 |---|---|
-| F4 | Pauses and opens the menu: save, load, joystick, other C64 keys, speed, picture, resets, back to the programs |
+| F4 | Pauses and opens the menu: look inside (i), save, load, joystick, other C64 keys, speed, picture, resets, back to the programs |
 | F3 | Changes what the arrows and Space are: joystick 2, joystick 1, or the C64's own keys |
 | Arrows, Space | The joystick and its fire button, or cursor keys and space |
 | F1, F2 | The C64's F1 and F3. The menu has all eight |
@@ -95,6 +95,24 @@ Precursor tells an app that a key was pressed or repeats, but not that it was le
 - **Keep going:** the stick stays pushed until you press another way, or the same way again.
 
 Autofire is there too. The key in the middle of the arrows belongs to Xous and never reaches the app.
+
+## Looking inside
+
+F4, then i, stops the program and shows what is inside. 1 to 7 turn the pages, i goes to the next. Space lets it run on with the page open, about three times a second drawn anew; the keys are the program's then, and F4 stops it again. Backspace goes back to the program.
+
+| Page | What it shows | b stops when |
+|---|---|---|
+| 1 code | The registers and the next instructions. Up and Down mark one | the marked instruction is next |
+| 2 beam | One picture as the chip draws it: 312 lines of 63 cycles. Black: a write to a chip (thin: sound and clocks). Grey: the processor waits for the picture chip. A short upright mark: an interrupt. On the right, the same lines of the picture. Left and Right go to the next line with writes | the beam gets to that line. t: an interrupt comes |
+| 3 sprites | All eight shapes, where they are, and their registers in words. A line under a sprite: it is on | it changes. t: it touches something |
+| 4 memory | All 64 KB, a dot for each byte that isn't 0. Large dots changed in the last second. The bytes at the mark as numbers and as signs of the font. s goes to the screen, c to the code | the byte changes |
+| 5 sound | The three waves, as high as they are loud, their notes, envelopes and filter. x silences one, for you alone | it begins a note |
+| 6 BASIC | The program, the variables and what they hold, and the C64's screen at the cursor | BASIC gets to that line |
+| 7 stops | What it stops at, up to eight things. d takes one away | |
+
+While it is stopped, Enter does one instruction (on the BASIC page one line of BASIC) and n runs to the end of the picture. Stops stay when you leave the pages, and bring them back when something happens. A program with stops set is run one instruction at a time, which is slower: heavy ones may not reach full speed on a Precursor.
+
+With your own ROMs, the BASIC page works on the same places in memory. That is untested, for want of a ROM.
 
 ## What works
 
@@ -122,11 +140,21 @@ No flashing: when a quarter of the picture or more would change between light an
 
 ## Speed
 
-These numbers are from 0.1.0. On a computer 0.4.0 needs about a third more work for the pictures, and a quarter more for sound, so expect more here too.
+Measured with 0.5.0 on an emulated Precursor at 100 MHz, over ten seconds with sound:
 
-One C64 picture may take 20 ms. On an emulated Precursor, one takes 2 ms at the prompt, 4 to 7 ms in the built-in programs, and 10 ms in the heaviest scene made for the purpose (eight large multicolour sprites on every line, a busy processor). All of them ran at the full 50 pictures a second inside the machine.
+| | Pictures shown a second | Processor used |
+|---|---|---|
+| Rooftops, running | 17 | 86% |
+| Swarm | 19 | 89% |
+| BASIC, filling the screen with letters | 15 | 71% |
+| Tune box | 19 | 76% |
+| Plasma | 18 | 92% |
+| No edges | 8 | 97% |
+| Raster show | 8 | 97% |
 
-What reaches the glass depends on how much of it changes: 13 to 22 pictures a second in Rooftops, about 19 in Rain, 10 to 17 in Swarm, 10 in the raster show, about 17 in Dreadcastle and 8 to 14 in T-Rex 64 while it scrolls, 5 in Maze, where every letter moves, and 2 to 3 in that heaviest scene. The emulated processor has a perfect cache, so a real device will be slower.
+The machine itself always ran at the full 50 pictures a second, and the sound had no gaps. When there isn't time to show every picture, some are left out, spread evenly: in No edges at most 0.4 seconds passed between two. Working out a picture takes 3 ms at the prompt, 8 to 9 in Rooftops and Swarm and 15 in No edges, of the 20 there are, sound included. The rest goes into painting.
+
+The emulated processor has a perfect cache, so a real device will be slower.
 
 ## Importing
 
@@ -185,7 +213,8 @@ core/src/keyboard.rs, joystick.rs                    keys without releases
 core/src/tones.rs, paint.rs                          16 colours to one bit, and few rectangles
 core/src/state.rs, lz.rs, vault.rs                   saved places, packed and stored safely
 core/src/sound.rs, src/sound.rs                      from the sound chip to samples, and to the loudspeaker
-core/src/inside.rs, pace.rs                          what the chips are doing, how much time is due
+core/src/inside.rs, pages.rs, watch.rs               looking inside: words, pages, what to stop at
+core/src/pace.rs                                     how much time is due
 core/src/rom_stub.rs                                 original stand-in font and start screen
 core/src/basic/, core/programs/basic/                the BASIC: words, numbers, memory, messages; its disk
 core/src/programs.rs, core/programs/                 the built-in programs, their source and assembler

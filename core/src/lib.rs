@@ -32,6 +32,7 @@ pub mod lz;
 pub mod machine;
 pub mod memory;
 pub mod pace;
+pub mod pages;
 pub mod paint;
 pub mod prg;
 pub mod programs;
@@ -43,6 +44,7 @@ pub mod state;
 pub mod tones;
 pub mod vault;
 pub mod vic;
+pub mod watch;
 pub mod xfer;
 
 pub use machine::{Machine, RomSet};

@@ -44,6 +44,16 @@ pub struct Watch {
     pub port1: u32,
 }
 
+/// A write to one of the chips.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Wrote {
+    pub at: i32,
+    pub addr: u16,
+    pub val: u8,
+    /// The instruction that did it, once that is known.
+    pub by: u16,
+}
+
 pub struct C64Memory {
     /// The first 64 KB are RAM (bytes 0 and 1 show the processor port).
     pub ram: Box<RamArray>,
@@ -71,6 +81,8 @@ pub struct C64Memory {
     /// Since when the interrupt line is down.
     pub irq_from: i32,
     pub watch: Watch,
+    /// Writes to the chips, for somebody who looks on.
+    pub trace: Option<Vec<Wrote>>,
 }
 
 impl Default for C64Memory {
@@ -99,6 +111,7 @@ impl C64Memory {
             due: 0,
             irq_from: i32::MIN / 2,
             watch: Watch::default(),
+            trace: None,
         };
         mem.reset();
         mem
@@ -106,9 +119,12 @@ impl C64Memory {
 
     /// What the reset line does; RAM keeps its contents.
     pub fn reset(&mut self) {
-        let (draw, style, colours) = (self.vic.draw, self.vic.tones.style, self.vic.colours.take());
+        let touches = self.vic.touches;
+        let (draw, style, colours, waits) = (self.vic.draw, self.vic.tones.style, self.vic.colours.take(), self.vic.waits.take());
         *self.vic = Vic::new();
         self.vic.colours = colours;
+        self.vic.waits = waits;
+        self.vic.touches = touches;
         self.vic.draw = draw;
         self.vic.set_style(style);
         self.cia1 = Cia::new();
@@ -159,6 +175,9 @@ impl C64Memory {
 
     /// Does the CPU see BASIC or the KERNAL (or their stand-ins) here?
     pub fn is_rom(&self, addr: u16) -> bool { addr >> 12 != 0xD && self.map[addr as usize >> 12] != 0 }
+
+    /// Does the CPU see plain memory here?
+    pub fn is_ram(&self, addr: u16) -> bool { self.map[addr as usize >> 12] == 0 }
 
     /// A byte as the CPU would see it, without disturbing the chips.
     pub fn peek(&self, addr: u16) -> u8 {
@@ -246,6 +265,9 @@ impl C64Memory {
     #[inline(never)]
     fn io_write(&mut self, addr: u16, val: u8, now: i32) -> bool {
         let reg = addr as u8;
+        if let Some(t) = self.trace.as_mut().filter(|_| addr & 0xFC00 != 0xD800) {
+            t.push(Wrote { at: now, addr, val, by: 0 });
+        }
         let irq = self.irq_line();
         match addr >> 8 & 15 {
             0..=3 => {

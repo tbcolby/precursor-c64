@@ -211,6 +211,41 @@ impl Machine {
         self.make_array(name, kind, &sizes).map(|_| ())
     }
 
+    /// The variables and arrays there are, and what they hold, as text.
+    pub fn basic_values(&self) -> Vec<(String, String)> {
+        let sign = |c: u8| if c & 0x7F >= 32 { ((c & 0x7F) as char).to_string() } else { String::new() };
+        let called = |a: usize| {
+            let (x, y) = (self.bus.ram[a], self.bus.ram[a + 1]);
+            let (kind, mark) = match (x & 0x80 != 0, y & 0x80 != 0) {
+                (false, true) => (Kind::Text, "$"),
+                (true, true) => (Kind::Whole, "%"),
+                _ => (Kind::Number, ""),
+            };
+            (format!("{}{}{mark}", sign(x), sign(y)), kind)
+        };
+        let (vars, arrays, end) = self.areas();
+        let mut out = Vec::new();
+        for a in (vars..arrays).step_by(7).take_while(|a| a + 7 <= arrays).take(200) {
+            let (name, kind) = called(a);
+            let value = match self.at(a + 2, kind) {
+                Value::Number(n) => float::text(n),
+                Value::Text(t) => format!("\"{}\"", t.iter().take(40).map(|&c| if (32..96).contains(&c) { c as char } else { '.' }).collect::<String>()),
+            };
+            out.push((name, value));
+        }
+        let mut a = arrays;
+        while a + 5 < end && out.len() < 300 {
+            let (name, kind) = called(a);
+            let n = (self.bus.ram[a + 4] as usize).min(8);
+            let sizes: Vec<usize> = (0..n).rev().map(|d| u16::from_be_bytes([self.bus.ram[a + 5 + d * 2], self.bus.ram[a + 6 + d * 2]]) as usize).collect();
+            let of = sizes.iter().fold(1usize, |n, &s| n.saturating_mul(s));
+            let most: Vec<String> = sizes.iter().map(|s| s.saturating_sub(1).to_string()).collect();
+            out.push((format!("{name}({})", most.join(",")), format!("{of} {}", if kind == Kind::Text { "TEXTS" } else { "NUMBERS" })));
+            a += (self.word(a + 2) as usize).max(5);
+        }
+        out
+    }
+
     pub(super) fn at(&self, a: usize, kind: Kind) -> Value {
         let r = &self.bus.ram;
         match kind {

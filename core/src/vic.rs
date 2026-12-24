@@ -75,6 +75,10 @@ pub struct Vic {
     pub framebuffer: Box<[u8]>,
     /// The same picture in the sixteen colours, a byte a pixel, 384x272, if somebody wants it.
     pub colours: Option<Box<[u8]>>,
+    /// When the chip had the bus, for somebody who looks on.
+    pub waits: Option<Vec<(i32, i32)>>,
+    /// Sprites that touch something in this picture and in the one before, for the same.
+    pub touches: Option<(u8, u8)>,
     /// Turn the picture into pixels? Everything else happens either way.
     pub draw: bool,
     pub tones: Tones,
@@ -112,6 +116,8 @@ pub struct Vic {
     skip: usize,
     /// Where the sprites are on this line.
     sx: [i32; 8],
+    /// A bit for each line (the lowest eight bits of it) that a sprite which is on begins on.
+    starts: [u32; 8],
     /// From when and until when the chip has the bus next.
     pub hold: (i32, i32),
     /// It has had it until then.
@@ -166,6 +172,8 @@ impl Vic {
             color_ram: Box::new([0; 1024]),
             framebuffer: vec![0; ROW_BYTES * WHOLE].into_boxed_slice(),
             colours: None,
+            waits: None,
+            touches: None,
             draw: true,
             tones: Tones::new(Style::Lines),
             mixed: Mixed::default(),
@@ -190,6 +198,7 @@ impl Vic {
             since: i32::MIN / 2,
             skip: 0,
             sx: [0; 8],
+            starts: [0; 8],
             hold: (NEVER, NEVER),
             held: i32::MIN / 2,
             matrix: [0; 40],
@@ -240,6 +249,9 @@ impl Vic {
         if since >= end - LINE_CYCLES { end } else { now }
     }
 
+    /// Sprites that have touched each other or the picture since it was last read.
+    pub fn touching(&self) -> u8 { self.hit_sprites | self.hit_background }
+
     fn compare(&self) -> i32 { self.registers[0x12] as i32 | (self.registers[0x11] as i32 & 0x80) << 1 }
 
     fn raise(&mut self, bits: u8) {
@@ -270,21 +282,22 @@ impl Vic {
         self.fetching && (0x30..=0xF7).contains(&line) && line as u8 & 7 == self.registers[0x11] & 7
     }
 
+    fn mark_starts(&mut self) {
+        self.starts = [0; 8];
+        for n in (0..8).filter(|n| self.registers[0x15] >> n & 1 != 0) {
+            let y = self.registers[n * 2 + 1];
+            self.starts[y as usize >> 5] |= 1 << (y & 31);
+        }
+    }
+
     /// Sprites that begin on this line.
     fn begin(&self, line: i32) -> u8 {
         let on = self.registers[0x15] & !self.staying();
         if on == 0 {
             return 0;
         }
-        // Mostly none does: look at two registers at a time, which are X and Y.
-        let line2 = line as u32 & 0xFF;
-        let line2 = line2 << 24 | line2 << 8;
-        let r = &self.registers;
-        let none = |i: usize| {
-            let v = (u32::from_le_bytes([r[i], r[i + 1], r[i + 2], r[i + 3]]) ^ line2) & 0xFF00_FF00;
-            v & 0xFF00_0000 != 0 && v & 0xFF00 != 0
-        };
-        if none(0) && none(4) && none(8) && none(12) {
+        // Mostly none does.
+        if self.starts[line as usize >> 5 & 7] >> (line & 31) & 1 == 0 {
             return 0;
         }
         (0..8).filter(|n| on >> n & 1 != 0 && self.registers[n * 2 + 1] == line as u8).fold(0, |m, n| m | 1 << n)
@@ -352,7 +365,9 @@ impl Vic {
             start -= LINE_CYCLES;
         }
         let (bad, next) = (self.is_bad(line), before && self.is_bad(line + 1));
-        let sprites = self.registers[0x15] | self.active != 0;
+        let near = if line == 0 { LINES - 1 } else { line - 1 };
+        let starts = |l: i32| self.starts[l as usize >> 5 & 7] >> (l & 31) & 1 != 0;
+        let sprites = self.active != 0 || starts(line) || starts(near);
         if !(bad || next || sprites) {
             return;
         }
@@ -372,7 +387,7 @@ impl Vic {
         'all: {
             if !before && sprites {
                 // Its first cycles, for the sprites that the line before didn't get to.
-                let mask = if self.picked { self.staying() } else { self.staying() | self.begin(if line == 0 { LINES - 1 } else { line - 1 }) };
+                let mask = if self.picked { self.staying() } else { self.staying() | self.begin(near) };
                 if Self::sprite_holds(mask, start - LINE_CYCLES, &mut add) {
                     break 'all;
                 }
@@ -398,6 +413,9 @@ impl Vic {
     /// The chip has had the bus. Returns for how long the processor waited.
     pub fn release(&mut self) -> i32 {
         let (from, to) = self.hold;
+        if let Some(w) = &mut self.waits {
+            w.push((from, to));
+        }
         self.held = to;
         self.plan_hold(to);
         to - from
@@ -457,6 +475,9 @@ impl Vic {
                     self.last = self.last_rows();
                 }
                 if val != old {
+                    if r != 0x17 {
+                        self.mark_starts();
+                    }
                     self.plan_hold(now);
                     return true;
                 }
@@ -599,9 +620,9 @@ impl Vic {
             return;
         }
         let y = row as usize;
-        let hits = (self.hit_sprites, self.hit_background, self.flags, self.irq);
+        let hits = (self.hit_sprites, self.hit_background, self.flags, self.irq, self.touches);
         let line = self.compose(mem, y, from);
-        (self.hit_sprites, self.hit_background, self.flags, self.irq) = hits;
+        (self.hit_sprites, self.hit_background, self.flags, self.irq, self.touches) = hits;
         self.framebuffer[y * ROW_BYTES + from..(y + 1) * ROW_BYTES].copy_from_slice(&line[from..]);
         if let Some(mut c) = self.colours.take() {
             let mut whole = [0u8; WIDE];
@@ -664,6 +685,7 @@ impl Vic {
         if self.raster_at < i32::MAX / 4 {
             self.raster_at -= FRAME_CYCLES;
         }
+        self.touches = self.touches.map(|(now, _)| (0, now));
         self.line = 0;
         self.line_at = LINE_AT;
         self.since = self.since.saturating_sub(FRAME_CYCLES).max(i32::MIN / 2);
@@ -739,7 +761,9 @@ impl Vic {
             }
         }
         if self.active != 0 {
-            self.sx = core::array::from_fn(|n| self.sprite_x(n));
+            for n in 0..8 {
+                self.sx[n] = self.sprite_x(n);
+            }
         }
 
         let row = line - FIRST_LINE;
@@ -749,14 +773,10 @@ impl Vic {
                 self.draw_line(mem, y);
             }
         } else if self.active != 0 {
-            let mut fg = [0u8; ROW_BYTES];
-            if self.active & !self.hit_background != 0 {
-                self.foreground(mem, &mut fg);
-            }
-            self.sprites(mem, &mut fg, None, 0);
+            self.collide(mem);
         }
         if self.draw && row.is_none() && self.active != 0 {
-            self.sprites(mem, &mut [0; ROW_BYTES], None, 0);
+            self.collide(mem);
         }
 
         self.advanced = false;
@@ -852,7 +872,7 @@ impl Vic {
         let mut line = [edge; ROW_BYTES];
         if self.border && self.side && !self.open {
             if self.active != 0 {
-                self.sprites(mem, &mut [0; ROW_BYTES], None, 0);
+                self.collide(mem);
             }
             return line;
         }
@@ -1136,6 +1156,19 @@ impl Vic {
         paper
     }
 
+    /// Find collisions without drawing. What has been noted down already isn't looked for again.
+    fn collide(&mut self, mem: &RamArray) {
+        let mut fg = [0u8; ROW_BYTES];
+        let all = self.touches.is_some();
+        let picture = (all || self.active & !self.hit_background != 0) && !self.border && (self.display || mem[self.at(0x3FFF)] != 0 || self.registers[0x11] & 0x40 != 0);
+        if picture {
+            self.foreground(mem, &mut fg);
+        }
+        if picture || (all || self.active & !self.hit_sprites != 0) && self.active & (self.active - 1) != 0 {
+            self.sprites(mem, &mut fg, None, 0);
+        }
+    }
+
     /// Put the active sprites into a line, last to first, and find collisions.
     /// `fg` says where the picture is in front. Pixels only if `into` is given.
     /// Sprites that end before byte `from` are left out.
@@ -1198,6 +1231,9 @@ impl Vic {
                 line[i] = line[i] & !m | v & m & !hidden | behind[i] & hidden;
             }
         }
+        if let Some((now, _)) = &mut self.touches {
+            *now |= hits | hit_bg;
+        }
         if hits & !self.hit_sprites != 0 {
             let first = self.hit_sprites == 0;
             self.hit_sprites |= hits;
@@ -1244,6 +1280,7 @@ impl Vic {
         self.raise(0);
         (self.row_done, self.picked, self.skip, self.side, self.open) = (true, false, 0, true, false);
         self.advanced = true;
+        self.mark_starts();
         (self.since, self.held) = (i32::MIN / 2, i32::MIN / 2);
         self.sx = core::array::from_fn(|n| self.sprite_x(n));
     }
@@ -1324,6 +1361,7 @@ mod tests {
             r[0x10] = r[0x10] & !bit | if x > 255 { bit } else { 0 };
             r[0x15] |= bit;
             r[0x27 + n] = 1;
+            self.m.vic.mark_starts();
         }
     }
 

@@ -38,6 +38,11 @@ impl Pace {
     /// Whole frames that are due.
     pub fn frames(&self, frame_us: u32) -> u64 { if self.held { 0 } else { self.owed / frame_us as u64 } }
 
+    /// Will a frame be due at this time?
+    pub fn due(&self, now_ms: u64, frame_us: u32) -> bool {
+        !self.held && self.owed + now_ms.saturating_sub(self.then) * 1000 >= frame_us as u64
+    }
+
     pub fn done(&mut self, frame_us: u32) { self.owed = self.owed.saturating_sub(frame_us as u64); }
 
     /// Nothing is owed: it runs as fast as it can anyway.
@@ -62,6 +67,8 @@ mod tests {
         p.go(5100);
         p.tick(5160);
         assert!(!p.held() && p.frames(20_000) == 3);
+        (0..3).for_each(|_| p.done(20_000));
+        assert!(!p.due(5179, 20_000) && p.due(5180, 20_000));
     }
 
     #[test]

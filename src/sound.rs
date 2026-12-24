@@ -100,7 +100,7 @@ fn fill(codec: &mut Codec, ring: &mut FrameRing, speaker: &Speaker, ready: &mut 
     if more == 0 {
         return;
     }
-    ring.clear();
+    ring.reset_ptrs();
     for _ in 0..more {
         let mut samples = [0i16; FIFO_DEPTH];
         speaker.synth().render(&mut samples);
@@ -108,6 +108,5 @@ fn fill(codec: &mut Codec, ring: &mut FrameRing, speaker: &Speaker, ready: &mut 
         ring.nq_frame(samples.map(|s| s as u16 as u32 * 0x1_0001)).ok();
     }
     codec.swap_frames(ring).ok();
-    // What comes back is the microphone. Nobody wants that.
-    ring.clear();
+    // What comes back is the microphone. Nobody looks at it, and it is written over next time.
 }

@@ -77,6 +77,17 @@ struct Voice {
     turned: bool,
 }
 
+impl Voice {
+    /// The noise moves each time bit 19 of 24 goes up.
+    fn shuffle(&mut self, was: u32, speed: u32) {
+        let half = 1u64 << 27;
+        let ups = ((was as u64 + speed as u64 + half) >> 28) - ((was as u64 + half) >> 28);
+        for _ in 0..ups {
+            self.noise = (self.noise << 1 | (self.noise >> 22 ^ self.noise >> 17) & 1) & 0x7F_FFFF;
+        }
+    }
+}
+
 pub struct Synth {
     regs: [u8; 32],
     voices: [Voice; 3],
@@ -89,7 +100,8 @@ pub struct Synth {
     part: i32,
     low: i32,
     band: i32,
-    recent: [i32; 24],
+    /// The latest 24 steps, twice, so that they always lie in one piece somewhere.
+    recent: [i32; 48],
     at: usize,
     /// For taking the constant part out.
     before: i32,
@@ -97,6 +109,8 @@ pub struct Synth {
     fade: i32,
     on: bool,
     pub loud: Loud,
+    /// Voices that whoever listens doesn't want to hear, a bit for each.
+    pub mute: u8,
 }
 
 impl Default for Synth {
@@ -115,20 +129,21 @@ impl Synth {
             part: 0,
             low: 0,
             band: 0,
-            recent: [0; 24],
+            recent: [0; 48],
             at: 0,
             before: 0,
             out: 0,
             fade: 0,
             on: false,
             loud: Loud::Normal,
+            mute: 0,
         }
     }
 
     /// Another program, or a saved place: the chip as it is there, and no echo
     /// of what was before.
     pub fn begin(&mut self, regs: &[u8; 32]) {
-        *self = Synth { fade: self.fade, on: self.on, loud: self.loud, out: self.out, ..Synth::new() };
+        *self = Synth { fade: self.fade, on: self.on, loud: self.loud, mute: self.mute, out: self.out, ..Synth::new() };
         for (r, &v) in regs.iter().enumerate() {
             self.set(r as u8, v);
         }
@@ -221,20 +236,16 @@ impl Synth {
             v.env.run(SAMPLE >> 4, r[5], r[6]);
         }
         let volume = self.regs[0x18] as i32 & 15;
-        for _ in 0..TIMES {
-            let v = self.step();
+        for v in self.steps() {
             // A constant voltage goes through the volume too: that's how samples are played.
-            self.recent[self.at] = (v + 1500) * volume;
+            let v = (v + 1500) * volume;
+            self.recent[self.at] = v;
+            self.recent[self.at + 24] = v;
             self.at = if self.at == 23 { 0 } else { self.at + 1 };
         }
         // The two halves of the low-pass are the same.
-        let mut sum = 0i32;
-        let (mut a, mut b) = (self.at, if self.at == 0 { 23 } else { self.at - 1 });
-        for k in DOWN {
-            sum += k * ((self.recent[a] + self.recent[b]) >> 4);
-            a = if a == 23 { 0 } else { a + 1 };
-            b = if b == 0 { 23 } else { b - 1 };
-        }
+        let recent: &[i32; 24] = self.recent[self.at..self.at + 24].try_into().unwrap();
+        let sum: i32 = (0..12).map(|i| DOWN[i] * ((recent[i] + recent[23 - i]) >> 4)).sum();
         let x = sum >> 8;
         // Out with everything below about 20 Hz.
         self.out += (x - self.before) - (self.out >> 6);
@@ -246,6 +257,44 @@ impl Synth {
         }
         let gain = if self.loud == Loud::Off { Loud::Quiet.gain() } else { self.loud.gain() };
         limit((((self.out >> 2) * gain) >> 6) * self.fade / FADE)
+    }
+
+    /// The steps of one sample. Voices that have nothing to do with each other,
+    /// as most of the time, are done one after the other, which is quicker.
+    fn steps(&mut self) -> [i32; TIMES as usize] {
+        if (self.regs[4] | self.regs[11] | self.regs[18]) & 0x0E != 0 {
+            return core::array::from_fn(|_| self.step());
+        }
+        let (route, mode) = (self.regs[0x17], self.regs[0x18]);
+        let (mut dry, mut wet) = ([0i32; TIMES as usize], [0i32; TIMES as usize]);
+        for (n, v) in self.voices.iter_mut().enumerate() {
+            let r: &[u8; 7] = self.regs[n * 7..n * 7 + 7].try_into().unwrap();
+            let speed = u16::from_le_bytes([r[0], r[1]]) as u32 * STEP;
+            let level = v.env.level as i32;
+            let to = if route >> n & 1 != 0 { &mut wet } else { &mut dry };
+            let heard = level != 0 && self.mute >> n & 1 == 0 && r[4] & 0xF0 != 0 && (route >> n & 1 != 0 || n < 2 || mode & 0x80 == 0);
+            if !heard && r[4] & 0x80 == 0 {
+                let last = v.phase.wrapping_add(speed * (TIMES - 1));
+                v.phase = last.wrapping_add(speed);
+                v.turned = !last & v.phase & 0x8000_0000 != 0;
+                continue;
+            }
+            for o in to {
+                let was = v.phase;
+                v.phase = was.wrapping_add(speed);
+                v.turned = !was & v.phase & 0x8000_0000 != 0;
+                if r[4] & 0x80 != 0 {
+                    v.shuffle(was, speed);
+                }
+                if heard {
+                    *o += ((wave(r, was, v.phase, speed, v.noise, 0) - 2048) * level) >> 8;
+                }
+            }
+        }
+        if route & 7 == 0 && self.low | self.band == 0 {
+            return dry;
+        }
+        core::array::from_fn(|i| self.filter(dry[i], wet[i]))
     }
 
     /// All voices mixed, one step: about 6000 either way at most.
@@ -269,16 +318,11 @@ impl Synth {
                     v.phase = 0;
                 }
                 if ctrl & 0x80 != 0 {
-                    // The noise moves each time bit 19 of 24 goes up.
-                    let half = 1u64 << 27;
-                    let ups = ((was as u64 + speed as u64 + half) >> 28) - ((was as u64 + half) >> 28);
-                    for _ in 0..ups {
-                        v.noise = (v.noise << 1 | (v.noise >> 22 ^ v.noise >> 17) & 1) & 0x7F_FFFF;
-                    }
+                    v.shuffle(was, speed);
                 }
             }
             let level = v.env.level as i32;
-            let mix = if level == 0 || ctrl & 0xF0 == 0 { 0 } else { ((wave(r, was, v.phase, speed, v.noise, last.0) - 2048) * level) >> 8 };
+            let mix = if level == 0 || self.mute >> n & 1 != 0 || ctrl & 0xF0 == 0 { 0 } else { ((wave(r, was, v.phase, speed, v.noise, last.0) - 2048) * level) >> 8 };
             last = (v.phase, v.turned);
             if route >> n & 1 != 0 {
                 wet += mix;
@@ -289,6 +333,11 @@ impl Synth {
         if route & 7 == 0 && self.low | self.band == 0 {
             return dry;
         }
+        self.filter(dry, wet)
+    }
+
+    fn filter(&mut self, dry: i32, wet: i32) -> i32 {
+        let (route, mode) = (self.regs[0x17], self.regs[0x18]);
         // A state variable filter. The cutoff rises evenly, as on the later chips.
         let cut = (self.regs[0x16] as i32) << 3 | self.regs[0x15] as i32 & 7;
         let f = (24 + cut * 19 / 4).min(4096); // 2 sin(pi * cutoff / 32000) * 4096, nearly
@@ -361,7 +410,7 @@ impl Speaker {
     pub fn synth(&self) -> MutexGuard<'_, Synth> { self.0.lock().unwrap_or_else(|e| e.into_inner()) }
 }
 
-/// How many blocks of 32 ms to keep ready for the loudspeaker: few, so that a
+/// How many blocks of 32 ms to keep ready for the loudspeaker, or one more: few, so that a
 /// shot is heard at once, and more from the time that they once ran out.
 pub struct Feed {
     wanted: usize,
@@ -382,7 +431,8 @@ impl Feed {
             self.wanted = (self.wanted + 1).min(8);
         }
         self.running = true;
-        self.wanted.saturating_sub(waiting)
+        // Handing them over costs the same for one as for all.
+        if waiting < self.wanted { self.wanted + 1 - waiting } else { 0 }
     }
 }
 
@@ -438,10 +488,10 @@ mod tests {
     #[test]
     fn the_loudspeaker_gets_more_once_it_ran_out() {
         let mut f = Feed::default();
-        assert_eq!([f.ask(0), f.ask(1), f.ask(0), f.ask(1), f.ask(4)], [2, 1, 3, 2, 0]);
+        assert_eq!([f.ask(0), f.ask(1), f.ask(0), f.ask(1), f.ask(4)], [3, 2, 4, 3, 0]);
         f.begin();
-        assert_eq!(f.ask(0), 3, "nothing is wrong with an empty start");
-        assert!((0..50).all(|_| f.ask(0) <= 8));
+        assert_eq!(f.ask(0), 4, "nothing is wrong with an empty start");
+        assert!((0..50).all(|_| f.ask(0) <= 9));
     }
 
     #[test]
@@ -586,5 +636,35 @@ mod tests {
             s.frame(&mut Vec::new());
         }
         assert!(s.ahead <= FAR_BEHIND);
+    }
+
+    #[test]
+    fn the_quick_way_sounds_exactly_the_same() {
+        let mut x = 9u32;
+        let mut rnd = || {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            x >> 9
+        };
+        let (mut quick, mut slow) = (Synth::new(), Synth::new());
+        let mut heard = 0;
+        for i in 0..60_000 {
+            if i % 97 == 0 {
+                let (reg, val) = (rnd() as u8 % 25, rnd() as u8);
+                // Mostly without the bits that tie voices together.
+                let val = if reg % 7 == 4 && rnd() % 5 != 0 { val & 0xF1 } else { val };
+                quick.set(reg, val);
+                slow.set(reg, val);
+            }
+            for s in [&mut quick, &mut slow] {
+                for n in 0..3 {
+                    s.voices[n].env.run(SAMPLE >> 4, 0x22, 0xF4);
+                }
+            }
+            let a = quick.steps();
+            let b: [i32; 4] = core::array::from_fn(|_| slow.step());
+            assert_eq!(a, b, "{i}");
+            heard += (a[0] != a[3]) as u32;
+        }
+        assert!(heard > 10_000, "{heard}");
     }
 }

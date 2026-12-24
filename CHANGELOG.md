@@ -1,5 +1,16 @@
 # Changes
 
+## 0.5.0: Look inside
+
+- **Stop a program and see what the chips do.** F4, then i. Seven pages, 1 to 7, and all of them can stay open while the program runs on.
+- **Beam:** all 312 lines of the picture, each as long as its 63 cycles, with every write to a chip where it happened, every wait and every interrupt, next to the picture that came of it. This is where you see how the sea in No edges gets past the edges.
+- **Sprites, sound, memory:** the eight shapes and where they are; the three waves with their notes and envelopes, each of which you can silence; and all 64 KB at once, where bytes that change stand out.
+- **BASIC, line by line:** the program with the line that comes next, the variables with what they hold, and the screen at the cursor. Enter does one line.
+- **Code:** registers and instructions, one step or one picture at a time.
+- **It stops when something happens:** an instruction is reached, a byte changes, the beam gets to a line, an interrupt comes, a sprite moves or touches something, a voice begins a note, or BASIC gets to a line. Then it says which instruction did it.
+- Looking on doesn't change what a program does. The tests compare every picture with and without.
+- **Quicker.** On an emulated Precursor No edges shows 8 pictures a second instead of 3, Swarm 19 instead of 12, and all of them leave the processor more time. The programs and the sound keep their full speed, as before. The README has the numbers.
+
 ## 0.4.0: Exact enough
 
 - **Cycle by cycle where it matters.** The machine worked line by line. Now a colour, a mode or a scroll value that changes in the middle of a line changes right there, 8 pixels at a time, and the processor waits for the picture chip in the same cycle as on a C64: it can finish its writes, and stops at the first read. Interrupts are noticed at the right instruction.

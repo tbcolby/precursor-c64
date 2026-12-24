@@ -12,6 +12,7 @@ use c64_core::keyboard::{function_key, EXTRA_KEYS};
 use c64_core::machine::{LaunchError, Machine, RomMode, RomSet, Start, FRAME_US, HEIGHT, WHOLE, WIDTH};
 use c64_core::memory::joy;
 use c64_core::pace::Pace;
+use c64_core::pages::{self, Look, Page, Sheet, ROWS};
 use c64_core::paint::Painter;
 use c64_core::prg::{file_kind, FileKind, Import};
 use c64_core::programs::{self, Builtin, By, Licence, BUILTINS, GAMES, MENU, MIT};
@@ -19,6 +20,7 @@ use c64_core::room;
 use c64_core::sound::{Loud, Speaker};
 use c64_core::tones::Style;
 use c64_core::vault::{self, Shelf};
+use c64_core::watch::Hit;
 use c64_core::xfer::{MAX_ATTEMPTS, TIMEOUT_SECS};
 use gam::menu::{PixelColor, Point};
 use gam::GlyphStyle;
@@ -79,6 +81,7 @@ enum Item {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pause {
     Resume,
+    Inside,
     Save,
     Load,
     Arrows,
@@ -111,6 +114,11 @@ const OWN_GAMES: usize = 3;
 const HALF: &str = "_import";
 /// The voices and sprites under the picture are looked at this often.
 const GLANCE_MS: u64 = 100;
+/// While a program runs, a page of its insides is drawn this often.
+const LOOK_MS: u64 = 333;
+/// Where the names of the pages begin across the screen.
+const TABS: [isize; 8] = [0, 44, 87, 141, 200, 248, 294, 336];
+const STOPS: usize = 8;
 /// The graphics server ignores a redraw that comes less than 33 ms after one.
 const PICTURE_MS: u64 = 34;
 /// Without a picture for this long, one is painted even if the program is late.
@@ -303,6 +311,12 @@ pub struct App {
     wide: bool,
     glanced: u64,
     tell: Option<Box<dyn Fn(bool)>>,
+    /// Looking inside: held, or while it runs. What is drawn, when, and under it.
+    look: Option<Look>,
+    sheet: Option<Sheet>,
+    looked: u64,
+    under: Vec<String>,
+    hit: Option<Hit>,
     /// Somebody wants the picture in colour. The page always does.
     colours: Cell<bool>,
 }
@@ -346,7 +360,7 @@ impl App {
             page: 0,
             calm: Calm::new(),
             roomy: true,
-            painter: Painter::new(),
+            painter: pages::painter(),
             hurry: 0,
             pace: Pace::default(),
             shown: 0,
@@ -363,6 +377,11 @@ impl App {
             wide: false,
             glanced: 0,
             tell: None,
+            look: None,
+            sheet: None,
+            looked: 0,
+            under: Vec::new(),
+            hit: None,
             colours: Cell::new(cfg!(target_arch = "wasm32")),
         };
         // Before 0.2 there was nothing about sound in it.
@@ -524,7 +543,7 @@ impl App {
         }
     }
 
-    /// "pause", "go", and while it is held "step" (an instruction) and "frame".
+    /// "look" opens the insides, held. "pause", "go", and while it is held "step" (an instruction) and "frame".
     #[allow(dead_code)]
     pub fn poke(&mut self, what: &str) -> bool {
         if self.mode != Mode::Running {
@@ -532,7 +551,13 @@ impl App {
         }
         let Some(m) = self.machine.as_mut() else { return false };
         match what {
-            "pause" => self.pace.hold(),
+            "pause" => {
+                self.pace.hold();
+                if self.look.is_some() {
+                    self.draw_look(false);
+                }
+            }
+            "look" => self.open_look(),
             "go" => {
                 self.pace.go(self.clock.elapsed_ms());
                 self.go_on();
@@ -540,11 +565,13 @@ impl App {
             }
             "step" | "frame" => {
                 self.pace.hold();
-                if what == "step" { m.step() } else { m.run_frame(true) }
+                if what == "step" { m.step() } else { m.run_frame(true); }
                 Self::pass_on(m, &self.speaker);
                 let now = self.clock.elapsed_ms();
                 let calm = self.machine.as_ref().is_some_and(|m| self.calm.allow(m.shown(), now));
-                if self.overlay == Overlay::None && calm && self.paint() {
+                if self.look.is_some() {
+                    self.draw_look(false);
+                } else if self.overlay == Overlay::None && calm && self.paint() {
                     self.screen.flush();
                 }
             }
@@ -798,6 +825,7 @@ impl App {
         let Some(item) = (if on { self.last } else { Some(item) }) else { return };
         self.machine = None;
         self.file = None;
+        self.close_look();
         self.running = item;
         self.warp = false;
         self.hurry = 0;
@@ -960,7 +988,7 @@ impl App {
         if self.colours.get() {
             m.bus.vic.keep_colours();
         }
-        m.bus.sid.watched = self.colours.get() || self.below;
+        m.bus.sid.watched = self.colours.get() || self.below || self.look.is_some();
     }
 
     /// The clock starts again from now. A machine that is held stays held.
@@ -1046,6 +1074,7 @@ impl App {
         self.autosave();
         self.mode = Mode::Menu;
         self.overlay = Overlay::None;
+        self.close_look();
         self.machine = None; // frees the ~100 KB of machine state, and the disk
         self.games_open = self.by().is_some();
         self.list.selected = self.menu().iter().position(|&i| i == self.running).unwrap_or(0);
@@ -1060,6 +1089,12 @@ impl App {
         let stick = self.stick != Stick::Keys && !m.at_editor();
         let arrow = |c: char, d: u8| if stick { Err(d) } else { Ok(c) };
         let what = match key {
+            Key::F(4) if self.look.is_some() => {
+                m.release_all();
+                self.pace.hold();
+                self.draw_look(true);
+                return;
+            }
             Key::F(4) => {
                 m.release_all();
                 self.over = ListState::default();
@@ -1102,10 +1137,19 @@ impl App {
 
     /// Run as much C64 time as has passed, and show the last picture of it.
     pub fn on_frame(&mut self) {
-        if !self.wants_frames() {
-            return;
+        let from = self.clock.elapsed_ms();
+        let mut now = from;
+        while self.wants_frames() {
+            self.round(now);
+            // If more is due already, go on at once: the pump would wait first.
+            now = self.clock.elapsed_ms();
+            if now - from >= MOST_WORK_MS / 2 || !self.pace.due(now, FRAME_US) {
+                break;
+            }
         }
-        let now = self.clock.elapsed_ms();
+    }
+
+    fn round(&mut self, now: u64) {
         self.pace.tick(now);
         self.show(now);
         if let (true, Some(m)) = (self.colours.get(), self.machine.as_mut()) {
@@ -1140,13 +1184,25 @@ impl App {
             if frames == 0 {
                 return;
             }
+            if let Some(l) = &self.look {
+                // A page needs a new picture only when it is drawn itself.
+                if l.page.is_sheet() {
+                    draw = now >= self.looked + LOOK_MS;
+                }
+                m.trace(l.page == Page::Beam && draw);
+            }
             for i in 1..=frames {
                 let late = self.clock.elapsed_ms() - now >= MOST_WORK_MS;
                 // A picture that takes long to paint waits until the program has
                 // caught up, but not for ever.
                 draw &= !late || i == frames || now >= self.shown + LONGEST_WAIT_MS;
-                m.run_frame(draw && (i == frames || late));
+                let whole = m.run_frame(draw && (i == frames || late));
                 Self::pass_on(m, &self.speaker);
+                if !whole {
+                    self.hit = m.take_hit();
+                    self.open_look();
+                    return;
+                }
                 self.pace.done(FRAME_US);
                 if late {
                     break;
@@ -1159,6 +1215,12 @@ impl App {
         let found = !keys && self.setup.stick.is_none() && self.stick == Stick::Keys && guess.is_some();
         self.keep_best();
         self.keep_disk();
+        if self.look.is_some() {
+            if draw || self.warp {
+                self.look_on(now);
+            }
+            return;
+        }
         if draw || self.warp {
             if found {
                 self.stick = Stick::of(guess);
@@ -1204,10 +1266,303 @@ impl App {
         }
     }
 
+    // ---- looking inside ----------------------------------------------------------
+
+    /// Stop the program and show what is inside. If it is stopped inside already,
+    /// this only draws it again.
+    fn open_look(&mut self) {
+        let Some(m) = self.machine.as_mut() else { return };
+        m.release_all();
+        m.bus.sid.watched = true;
+        m.trace(true);
+        if self.hit.is_none() && self.look.is_none() {
+            // One picture more, looked at closely.
+            m.run_frame(true);
+            Self::pass_on(m, &self.speaker);
+            self.hit = m.take_hit();
+        }
+        self.pace.hold();
+        self.warp = false;
+        let look = self.look.get_or_insert_with(Look::new);
+        look.ran();
+        if self.hit.is_some() && look.page == Page::Stops {
+            look.turn(Page::Code);
+        }
+        self.sheet.get_or_insert_with(Sheet::new);
+        self.hear();
+        self.draw_look(true);
+    }
+
+    /// Nobody looks any more. What it stops at stays.
+    fn close_look(&mut self) {
+        (self.look, self.sheet, self.hit) = (None, None, None);
+        self.speaker.synth().mute = 0;
+        if let Some(m) = &mut self.machine {
+            m.trace(false);
+        }
+    }
+
+    fn key_look(&mut self, key: Key) {
+        let (Some(m), Some(look)) = (self.machine.as_mut(), self.look.as_mut()) else { return };
+        let page = look.page;
+        let mut full = false;
+        match key {
+            Key::Char(c @ '1'..='7') => {
+                look.turn(Page::ALL[c as usize - '1' as usize]);
+                full = true;
+            }
+            Key::Char('i') => {
+                look.turn(page.next());
+                full = true;
+            }
+            Key::Up => look.go(m, 0, -1),
+            Key::Down => look.go(m, 0, 1),
+            Key::Left => look.go(m, -1, 0),
+            Key::Right => look.go(m, 1, 0),
+            Key::Enter | Key::Char('n') => {
+                self.hit = None;
+                look.ran();
+                match key {
+                    Key::Enter if page == Page::Basic => {
+                        m.next_basic_line(100);
+                    }
+                    Key::Enter => m.step(),
+                    _ => {
+                        m.run_frame(true);
+                    }
+                }
+                self.hit = m.take_hit();
+                Self::pass_on(m, &self.speaker);
+                self.keep_best();
+                self.keep_disk();
+            }
+            Key::Char(' ' | 'p') => {
+                self.hit = None;
+                m.trace(false);
+                self.pace.go(self.clock.elapsed_ms());
+                self.hear();
+            }
+            Key::Char(c @ ('b' | 't')) => {
+                let what = if c == 'b' { look.what(m) } else { look.other() };
+                if let Some(what) = what {
+                    let mut stops = m.stops().to_vec();
+                    match stops.iter().position(|&s| s == what) {
+                        Some(i) => {
+                            stops.remove(i);
+                        }
+                        None if stops.len() < STOPS => stops.push(what),
+                        None => {}
+                    }
+                    m.stop_at(&stops);
+                }
+            }
+            Key::Char('d') if page == Page::Stops => {
+                let mut stops = m.stops().to_vec();
+                if look.stop < stops.len() {
+                    stops.remove(look.stop);
+                }
+                look.stop = look.stop.min(stops.len().saturating_sub(1));
+                m.stop_at(&stops);
+            }
+            Key::Char('x') if page == Page::Sound => self.speaker.synth().mute ^= 1 << look.voice(),
+            Key::Char('s') if page == Page::Memory => {
+                let at = m.bus.vic.bank | (m.bus.vic.registers[0x18] as usize & 0xF0) << 6;
+                look.go_to(at as u16);
+            }
+            Key::Char('c') if page == Page::Memory => look.go_to(m.cpu.pc),
+            k if k.is_back() => {
+                self.close_look();
+                self.pace.go(self.clock.elapsed_ms());
+                self.draw_running();
+                return;
+            }
+            _ => return,
+        }
+        self.draw_look(full);
+    }
+
+    /// A page while the program runs.
+    fn look_on(&mut self, now: u64) {
+        let start = self.clock.elapsed_ms();
+        if self.look.as_ref().is_some_and(|l| l.page.is_sheet()) {
+            self.draw_look(false);
+        } else {
+            if self.wide != self.is_wide() {
+                self.draw_look(true);
+                return;
+            }
+            let calm = self.machine.as_ref().is_some_and(|m| self.calm.allow(m.shown(), start));
+            self.pending = calm && self.paint();
+            if now >= self.looked + LOOK_MS {
+                self.pending |= self.draw_words();
+                self.looked = now;
+            }
+            self.painting = (self.clock.elapsed_ms() - start).min(PICTURE_MS);
+            if !self.pending {
+                self.shown = now;
+            }
+            self.show(self.clock.elapsed_ms());
+        }
+    }
+
+    /// Where the names of the pages are, under the picture or the sheet.
+    fn tabs_top(&self) -> isize {
+        if self.look.as_ref().is_some_and(|l| l.page.is_sheet()) { ROWS as isize + 3 } else { self.picture_height() + 3 }
+    }
+
+    /// The page that is open. `full` paints all of it, else what is different.
+    fn draw_look(&mut self, full: bool) {
+        self.wide = self.is_wide();
+        let (Some(m), Some(look), Some(sheet)) = (&self.machine, &mut self.look, &mut self.sheet) else { return };
+        if look.page.is_sheet() {
+            look.draw(m, self.pace.held(), sheet);
+        }
+        let page = look.page as usize;
+        if full {
+            self.screen.clear();
+            self.painter.wiped(true);
+            self.under.clear();
+            let y = self.tabs_top();
+            for (i, p) in Page::ALL.iter().enumerate() {
+                let (x, next) = (TABS[i], TABS[i + 1]);
+                self.screen.text_in(Point::new(x + 3, y), Point::new(next - 1, y + ROW), GlyphStyle::Small, &format!("{} {}", i + 1, p.name()));
+                if i == page {
+                    self.screen.frame(Point::new(x, y - 1), Point::new(next - 2, y + ROW - 1), 1);
+                }
+            }
+        }
+        self.paint();
+        self.draw_words();
+        self.looked = self.clock.elapsed_ms();
+        if full {
+            self.flush_page();
+        } else {
+            self.screen.flush();
+        }
+        self.shown = self.clock.elapsed_ms();
+        self.pending = false;
+    }
+
+    /// The words under the page: what is new of them. Each begins with a letter
+    /// that says how it is written: * bold, = all letters as wide, > marked.
+    fn words(&self) -> Vec<String> {
+        let (Some(m), Some(look)) = (&self.machine, &self.look) else { return Vec::new() };
+        let held = self.pace.held();
+        let set = |w| m.stops().contains(&w);
+        let mut v = Vec::new();
+        match look.page {
+            Page::Code => {
+                let title = match self.hit {
+                    Some(h) if held => h.text(),
+                    _ if held => "Stopped. The marked instruction is next.".into(),
+                    _ => "It runs. F4 stops it again.".into(),
+                };
+                v.push(format!("*{title}"));
+                let c = &m.cpu;
+                let flags: String = "NV-BDIZC".chars().enumerate().map(|(i, f)| if c.p & 0x80 >> i != 0 { f } else { '.' }).collect();
+                v.push(format!("=PC {:04X}  A {:02X}  X {:02X}  Y {:02X}  SP {:02X}", c.pc, c.a, c.x, c.y, c.sp));
+                let line = c.clock.max(0) / c64_core::vic::LINE_CYCLES % c64_core::vic::LINES;
+                v.push(format!("={flags}  line {line}, cycle {}", c.clock.max(0) % c64_core::vic::LINE_CYCLES));
+                let mark = look.code.unwrap_or(c.pc);
+                let mut at = if held { mark } else { c.pc };
+                for i in 0..if self.wide { 4 } else { 7 } {
+                    let (text, len) = inside::instruction(at, |a| m.peek(a));
+                    let text = if text == "JAM" && m.is_stand_in(at) { m.stand_in(at).to_string() } else { text };
+                    let stop = if set(c64_core::watch::What::At(at)) { '*' } else { ' ' };
+                    let next = if at == c.pc { "  next" } else { "" };
+                    v.push(format!("{}{stop}{at:04X}  {text}{next}", if i == 0 && held { '>' } else { '=' }));
+                    at = at.wrapping_add(len);
+                }
+            }
+            Page::Stops => {
+                v.push(if m.stops().is_empty() { "*It stops at nothing yet".into() } else { "*It stops when".into() });
+                v.extend(m.stops().iter().enumerate().map(|(i, s)| format!("{}{}", if i == look.stop { '>' } else { ' ' }, s.text())));
+                if m.stops().is_empty() {
+                    v.push(" On any page, b stops at what is marked: an instruction,".into());
+                    v.push(" a line of the picture, a byte, a sprite, a voice, a BASIC line.".into());
+                } else {
+                    v.push(" While it looks out for these, the program may run slower.".into());
+                }
+            }
+            page => {
+                let mute = self.speaker.synth().mute;
+                let mut words = look.words(m, mute).into_iter();
+                v.extend(words.next().map(|t| format!("*{t}")));
+                if let Some(h) = self.hit.filter(|_| held) {
+                    v.push(format!("*{}", h.text()));
+                }
+                let mono = |t: &String| page == Page::Memory && t.len() > 27 && t.as_bytes()[4] == b' ';
+                v.extend(words.map(|t| format!("{}{t}", if mono(&t) { '=' } else { ' ' })));
+                if held {
+                    for (key, what) in [("b", look.what(m)), ("t", look.other())] {
+                        if let Some(w) = what {
+                            v.push(if set(w) { format!(" It stops when {}. {key}: no more", w.text()) } else { format!(" {key} stops when {}", w.text()) });
+                        }
+                    }
+                }
+            }
+        }
+        v.truncate(10);
+        let hint = match look.page {
+            _ if !held => "F4 stops it · the keys are the program's",
+            Page::Code => "⏎ step · n picture · space go · b stop here · i page",
+            Page::Basic => "⏎ next line · space go · ↑↓ mark · b stop · i page",
+            Page::Memory => "arrows · s screen · c code · ⏎ step · n picture · space go",
+            Page::Stops => "↑↓ mark · d take away · space go · Backspace leave",
+            _ => "arrows mark · ⏎ step · n picture · space go · i page",
+        };
+        v.resize(10, String::new());
+        v.push(format!(" {hint}"));
+        v
+    }
+
+    fn draw_words(&mut self) -> bool {
+        let new = self.words();
+        let mut old = core::mem::replace(&mut self.under, new);
+        // Lines of another kind are of another height, and move all below them.
+        let kind = |t: &String| t.bytes().next().map(|c| if c == b'>' { b'=' } else { c });
+        if old.len() == self.under.len() && !old.iter().map(kind).eq(self.under.iter().map(kind)) {
+            old = vec!["?".into(); old.len()];
+        }
+        let (s, w) = (&self.screen, self.screen.size().x);
+        let mut y = self.tabs_top() + ROW + 3;
+        let foot = s.size().y - s.line_height(GlyphStyle::Small) - 4;
+        let mut any = false;
+        for (i, t) in self.under.iter().enumerate() {
+            let last = i + 1 == self.under.len();
+            let style = match t.as_bytes().first() {
+                Some(b'*') => GlyphStyle::Bold,
+                Some(b'=' | b'>') if !last && self.look.as_ref().is_some_and(|l| l.page != Page::Stops) => GlyphStyle::Monospace,
+                _ => GlyphStyle::Small,
+            };
+            let high = if last { s.line_height(GlyphStyle::Small) } else { s.line_height(style).max(ROW - 2) };
+            if last {
+                y = foot;
+            } else if y + high > foot {
+                continue;
+            }
+            if old.get(i) != Some(t) {
+                any = true;
+                s.fill(Point::new(0, y), Point::new(w - 1, y + high - 1), PixelColor::Light);
+                if last && old.is_empty() {
+                    s.line(Point::new(0, y - 2), Point::new(w - 1, y - 2));
+                }
+                if let Some(text) = t.get(1..).filter(|t| !t.is_empty()) {
+                    s.text_in(Point::new(6, y), Point::new(w - 1, y + high), style, text);
+                }
+                if t.starts_with('>') {
+                    s.frame(Point::new(1, y), Point::new(w - 2, y + high - 1), 1);
+                }
+            }
+            y += high;
+        }
+        any
+    }
+
     // ---- pause menu ------------------------------------------------------------
 
     fn pause_items(&self) -> Vec<Pause> {
-        let mut v = vec![Pause::Resume, Pause::Save, Pause::Load, Pause::Arrows];
+        let mut v = vec![Pause::Resume, Pause::Inside, Pause::Save, Pause::Load, Pause::Arrows];
         if self.stick != Stick::Keys {
             v.extend([Pause::Feel, Pause::Autofire]);
         }
@@ -1233,6 +1588,7 @@ impl App {
                 .into_iter()
                 .map(|p| match p {
                     Pause::Resume => "Go on".into(),
+                    Pause::Inside => "Look inside (i)".into(),
                     Pause::Save => "Save here".into(),
                     Pause::Load => "Load a saved place".into(),
                     Pause::Arrows => format!("Arrows: {}", self.stick.name()),
@@ -1291,6 +1647,7 @@ impl App {
                     Style::Dots => "Greys are dots. The finest picture, but slow when much of it moves.",
                 }
                 .into(),
+                Some(Pause::Inside) => "Stop the program and see what the chips do, line by line and byte by byte. It can run on while you look.".into(),
                 Some(Pause::Below) => "The three voices and the eight sprites, live, where there is room for them.".into(),
                 Some(Pause::Sound) => "The voices of the C64's sound chip. It never gets louder than this app allows.".into(),
                 Some(Pause::Warp) => "For waiting out a slow part.".into(),
@@ -1321,6 +1678,7 @@ impl App {
         let n = self.overlay_labels().len();
         match key {
             Key::Up | Key::Down => self.over.step(if key == Key::Up { -1 } else { 1 }, n, self.visible_rows),
+            Key::Char('i') if self.overlay == Overlay::Pause => self.pause_pick(Pause::Inside),
             Key::F(4) if self.mode == Mode::Running => self.go_on(),
             k if k.is_back() => self.close_overlay(),
             // Left and right change a setting as Enter does.
@@ -1401,6 +1759,10 @@ impl App {
             Pause::Resume => {
                 self.pace.go(self.clock.elapsed_ms());
                 self.go_on();
+            }
+            Pause::Inside => {
+                self.go_on();
+                self.open_look();
             }
             Pause::Save => open(Overlay::Save),
             Pause::Load => open(Overlay::Load),
@@ -1542,6 +1904,7 @@ impl App {
                 self.draw_after_key();
                 return action;
             }
+            Mode::Running if self.look.is_some() && self.pace.held() => self.key_look(key),
             Mode::Running => {
                 self.key_running(key);
                 if self.overlay != Overlay::None {
@@ -1718,12 +2081,15 @@ impl App {
         m.halt_reason().or_else(|| done.then(|| "The program has finished.".into()))
     }
 
-    /// Height of the C64's picture on the screen.
-    /// There is no room for more lines when they are twice as tall.
-    fn is_wide(&self) -> bool { !self.tall && self.machine.as_ref().is_some_and(|m| m.wide()) }
+    /// Is the picture twice as tall? Not beside a listing.
+    fn stretched(&self) -> bool { self.tall && self.look.is_none() }
 
+    /// There is no room for more lines when they are twice as tall.
+    fn is_wide(&self) -> bool { !self.stretched() && self.machine.as_ref().is_some_and(|m| m.wide()) }
+
+    /// Height of the C64's picture on the screen.
     fn picture_height(&self) -> isize {
-        match (self.tall, self.is_wide()) {
+        match (self.stretched(), self.is_wide()) {
             (true, _) => 2 * HEIGHT as isize,
             (_, true) => WHOLE as isize,
             _ => HEIGHT as isize,
@@ -1878,6 +2244,11 @@ impl App {
 
     /// Everything around the running program, and its picture.
     fn draw_running(&mut self) {
+        if self.look.is_some() {
+            self.draw_look(true);
+            self.go_on();
+            return;
+        }
         let Some(m) = self.machine.as_ref() else { return };
         let (size, height) = (self.screen.size(), self.picture_height());
         let wide = self.is_wide();
@@ -1900,12 +2271,18 @@ impl App {
     /// Bring the picture on the screen up to date. False if it was.
     fn paint(&mut self) -> bool {
         let Some(m) = self.machine.as_ref() else { return false };
-        let strokes = self.painter.paint(if self.wide { m.whole() } else { m.framebuffer() });
+        let zoom = if self.stretched() { 2 } else { 1 };
+        let sheet = self.sheet.as_ref().filter(|_| self.look.as_ref().is_some_and(|l| l.page.is_sheet()));
+        let bits = match sheet {
+            Some(s) => &s.bits,
+            None if self.wide => m.whole(),
+            None => m.framebuffer(),
+        };
+        let strokes = self.painter.paint(bits);
         if strokes.is_empty() {
             return false;
         }
         let left = (self.screen.size().x - WIDTH as isize) / 2;
-        let zoom = if self.tall { 2 } else { 1 };
         for (rects, light) in [(strokes.under, strokes.under_light), (strokes.over, !strokes.under_light)] {
             let points = rects.iter().map(|r| {
                 (

@@ -12,6 +12,7 @@ use crate::memory::{C64Memory, BASIC_LEN, CHARGEN_LEN, KERNAL_AT, KERNAL_LEN};
 use crate::prg::{Prg, PrgError};
 use crate::rom_stub;
 use crate::state::State;
+use crate::watch::Eye;
 use crate::{lz, vic};
 
 /// Cycles per emulated frame: PAL, 50.12 frames a second.
@@ -82,6 +83,10 @@ pub struct Machine {
     pub(crate) original: (u16, u16),
     pub(crate) basic: Basic,
     pub frames: u64,
+    /// Whoever looks on.
+    pub eye: Eye,
+    /// It has stopped in the middle of a picture.
+    halfway: bool,
 }
 
 /// Optional user ROMs.
@@ -140,6 +145,8 @@ impl Machine {
             original,
             basic: Basic::default(),
             frames: 0,
+            eye: Eye::default(),
+            halfway: false,
         };
         m.cold_reset();
         m
@@ -172,8 +179,10 @@ impl Machine {
     }
 
     /// Run to a time in this frame.
-    fn run_until(&mut self, end: i32) {
+    /// True if it stopped before, because something happened that somebody waits for.
+    fn run_until(&mut self, end: i32) -> bool {
         use crate::cpu::MemAccess;
+        let watched = self.eye.active();
         loop {
             if self.bus.due() <= self.cpu.clock {
                 self.bus.events(&mut self.cpu.clock);
@@ -181,7 +190,7 @@ impl Machine {
                 self.bus.plan();
             }
             if self.cpu.clock >= end {
-                return;
+                return false;
             }
             // An interrupt is noticed if it comes before the last cycle but one
             // of an instruction, else after the next.
@@ -190,12 +199,21 @@ impl Machine {
                 self.bus.nmi = false;
                 self.cpu.clock += self.wait(7, 0b0001_1100);
                 self.cpu.nmi(&mut self.bus);
+                if watched && self.eye.interrupted(self.cpu.clock, self.cpu.pc) {
+                    self.cpu.irq_due = false;
+                    return true;
+                }
             } else if self.bus.irq_line() && !self.cpu.halted {
                 if self.cpu.irq_due || self.cpu.clock >= self.bus.irq_from + 2 {
-                    if self.cpu.irq_due || self.cpu.p & 4 == 0 {
+                    let taken = self.cpu.irq_due || self.cpu.p & 4 == 0;
+                    if taken {
                         self.cpu.clock += self.wait(7, 0b0001_1100);
                     }
                     self.cpu.irq(&mut self.bus);
+                    if watched && taken && self.eye.interrupted(self.cpu.clock, self.cpu.pc) {
+                        self.cpu.irq_due = false;
+                        return true;
+                    }
                 } else {
                     limit = self.cpu.clock + 1;
                 }
@@ -207,10 +225,17 @@ impl Machine {
                 self.cpu.clock += self.wait(cpu::cycles(op), cpu::writes(op));
                 limit = self.cpu.clock + 1;
             }
+            if watched {
+                limit = limit.min(self.cpu.clock + 1);
+            }
+            let pc = self.cpu.pc;
             self.cpu.run(&mut self.bus, limit);
             if self.cpu.halted && !self.trap() {
                 // Stopped for good, but the picture goes on.
                 self.cpu.clock = self.bus.due().min(end).max(self.cpu.clock);
+            }
+            if watched && self.looked(pc) {
+                return true;
             }
         }
     }
@@ -245,6 +270,8 @@ impl Machine {
         let clock = self.cpu.clock;
         self.bus.rebase(clock);
         self.cpu.clock -= vic::FRAME_CYCLES;
+        self.eye.end_frame();
+        self.halfway = false;
     }
 
     /// Run at least `cycles` cycles without touching the keys or the picture.
@@ -266,11 +293,16 @@ impl Machine {
     pub fn frame(&mut self) { self.run_frame(true); }
 
     /// One frame. Without `draw` everything happens except the picture, which
-    /// stays as it was.
-    pub fn run_frame(&mut self, draw: bool) {
-        self.input();
+    /// stays as it was. False if it stopped before its end: see [`Machine::stop_at`].
+    pub fn run_frame(&mut self, draw: bool) -> bool {
+        if !self.halfway {
+            self.input();
+        }
         self.bus.vic.draw = draw;
-        self.run_until(vic::FRAME_CYCLES);
+        self.halfway = true;
+        if self.run_until(vic::FRAME_CYCLES) {
+            return false;
+        }
         self.end_frame();
         self.frames += 1;
         if self.frames % 25 == 0 {
@@ -282,11 +314,16 @@ impl Machine {
                 self.guess = Some(0);
             }
         }
+        true
     }
 
     /// One instruction, or what stands in for one. The rest of the picture is drawn as it goes.
     pub fn step(&mut self) {
         self.bus.vic.draw = true;
+        if !self.halfway {
+            self.input();
+            self.halfway = true;
+        }
         self.run_until(self.cpu.clock + 1);
         if self.cpu.clock >= vic::FRAME_CYCLES {
             self.end_frame();
@@ -559,6 +596,8 @@ impl Machine {
         self.joystick.release();
         self.files = Files::default(); // open files aren't part of it
         self.basic = Basic::default();
+        self.halfway = false;
+        self.look_again();
         if data.len() == own.len() { Ok(()) } else { Err(BROKEN) }
     }
 }
@@ -1142,8 +1181,9 @@ mod tests {
     fn sprites_take_the_end_of_the_line_and_the_start_of_the_next() {
         for (mask, begin, end) in [(1, 54, 59), (2, 56, 61), (3, 54, 61), (0b101, 54, 63), (0b1001, 54, 59), (0b1010101, 54, 8), (0x80, 5, 10), (0xFF, 54, 10)] {
             let mut m = at(&[0xEA; 40], 101, 50);
-            m.bus.vic.registers[0x15] = mask;
-            (0..8).for_each(|n| m.bus.vic.registers[n * 2 + 1] = 101);
+            let now = m.cpu.clock;
+            (0..8).for_each(|n| _ = m.bus.write(0xD001 + 2 * n, 101, now));
+            m.bus.write(0xD015, mask, now);
             m.bus.vic.plan_hold(m.cpu.clock);
             m.bus.plan();
             if mask == 0x80 {

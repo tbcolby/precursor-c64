@@ -99,9 +99,9 @@ impl Machine {
     pub fn at_ready(&self) -> bool { self.mode == RomMode::Stub && self.cpu.pc == IDLE }
 
     /// Is this a place in the ROMs where the app does the work itself?
-    pub(crate) fn is_stand_in(&self, at: u16) -> bool { self.mode == RomMode::Stub && self.bus.is_rom(at) }
+    pub fn is_stand_in(&self, at: u16) -> bool { self.mode == RomMode::Stub && self.bus.is_rom(at) }
 
-    pub(crate) fn stand_in(&self, at: u16) -> &'static str {
+    pub fn stand_in(&self, at: u16) -> &'static str {
         match at {
             IDLE => "READY, waiting for a line",
             ASK => "INPUT, waiting for a line",
@@ -197,6 +197,9 @@ impl Machine {
         self.cpu.p &= !0x0C;
         self.cpu.pc = IDLE;
     }
+
+    /// The last statement still has to take its time.
+    pub(crate) fn owes(&self) -> bool { self.basic.debt > 0 }
 
     fn direct(&self) -> bool { self.bus.ram[0x3A] == 0xFF }
 

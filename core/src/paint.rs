@@ -147,8 +147,11 @@ fn last_set(r: &Row, invert: u32, to: i32) -> i32 {
 
 impl Painter {
     /// For a glass that is all light.
-    pub fn new() -> Self {
-        Painter { glass: vec![0xFF; WHOLE * ROW_BYTES].into_boxed_slice(), under: Layer::default(), over: Layer::default(), pieces: Vec::new() }
+    pub fn new() -> Self { Self::with(WHOLE) }
+
+    /// For pictures of up to so many rows.
+    pub fn with(rows: usize) -> Self {
+        Painter { glass: vec![0xFF; rows * ROW_BYTES].into_boxed_slice(), under: Layer::default(), over: Layer::default(), pieces: Vec::new() }
     }
 
     /// The glass has been wiped to one colour.
