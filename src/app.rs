@@ -2951,8 +2951,9 @@ impl App {
             Some(s) => (s.as_str(), "F1 lists, F2 runs, ` stops. F4, then n, has the next program."),
             None => (about, keys),
         };
-        let own = |m: &&Box<Machine>| step.is_none() || !matches!(m.trouble(), Some((Trouble::Stopped, _)));
-        let advice = self.machine.as_ref().filter(own).and_then(|m| m.advice());
+        // That it was stopped is no news to somebody who has been told to stop it.
+        let stopped = step.is_some() && self.machine.as_ref().is_some_and(|m| matches!(m.trouble(), Some((Trouble::Stopped, _))));
+        let advice = if stopped { None } else { self.machine.as_ref().and_then(|m| m.advice()) };
         self.told = self.machine.as_ref().and_then(|m| m.trouble());
         let about = advice.as_deref().unwrap_or(if self.tip.is_empty() { about } else { &self.tip });
         self.screen.footer(if self.warp { "F4 menu · as fast as it can" } else { "F4 menu" });
