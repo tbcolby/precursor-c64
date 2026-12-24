@@ -1,8 +1,8 @@
 # Precursor C64
 
-A Commodore 64 emulator for [Precursor](https://precursor.dev), built on `precursor-appkit`. It runs PAL machines at full speed on Precursor's one-bit display: sprites, raster interrupts, smooth scrolling, all the picture modes, joysticks, sound, disk images and saved states. It works line by line, not cycle by cycle, so programs that count single cycles will not look right.
+A Commodore 64 emulator for [Precursor](https://precursor.dev), built on `precursor-appkit`. It runs PAL machines at full speed on Precursor's one-bit display: sprites, raster interrupts, smooth scrolling, all the picture modes, joysticks, sound, disk images and saved states. It draws a line at a time, and goes cycle by cycle where a program changes something in the middle of one, so split lines and open borders work.
 
-Eight original programs, a BASIC and six games by other people are built in and run straight away. No Commodore ROMs are included. The BASIC was written for this app, from the documented behaviour of the language.
+Nine original programs, a BASIC and six games by other people are built in and run straight away. No Commodore ROMs are included. The BASIC was written for this app, from the documented behaviour of the language.
 
 Not tested on a real device, and nobody has heard its sound on one. The speeds below were measured on an emulated Precursor with version 0.1.0, before there was sound.
 
@@ -14,6 +14,7 @@ Not tested on a real device, and nobody has heard its sound on one. The speeds b
 | Swarm | Thirty of them come down, and from the second wave on some dive at you. The best score is kept |
 | Snake | Arrows or w a s d. An apple is 10 points, every ten apples it gets faster, and a hundred apples win. The best score is kept |
 | Tune box | Seven tunes for the sound chip, and a piano that shows what its three voices play. 1 to 7 pick one, Space the next |
+| No edges | A sunset at sea without a border around it: the ships sail on where a C64's picture normally ends. Space puts the border back |
 | Raster show | Colour bars, 24 sprites from a chip that has eight, and a line of text that scrolls by pixels |
 | Plasma | Four sine waves added together, in 65 patterns of dots |
 | Maze | Two curved tiles picked at random that always join up. Any key swaps curves for diagonals |
@@ -98,7 +99,8 @@ Autofire is there too. The key in the middle of the arrows belongs to Xous and n
 ## What works
 
 - **Processor:** all legal 6502 instructions and the undocumented ones with a known, stable result, decimal mode, page-crossing times, IRQ and NMI. An opcode that locks up a real C64 stops the program, and the screen says so.
-- **Picture chip (VIC-II), line by line:** text, multicolour text, extended colour, both bitmap modes, smooth scrolling both ways, 38 columns and 24 rows, the four memory banks, raster interrupts, badlines and sprites that take time from the processor. Eight sprites with multicolour, both expansions, priorities, use on several lines, and both kinds of collisions with their interrupts.
+- **Picture chip (VIC-II):** text, multicolour text, extended colour, both bitmap modes, smooth scrolling both ways, 38 columns and 24 rows, the four memory banks, raster interrupts, badlines and sprites that take time from the processor. Eight sprites with multicolour, both expansions, priorities, use on several lines, and both kinds of collisions with their interrupts.
+- **Timing inside a line:** a register that changes in the middle of a line counts from there on, in steps of 8 pixels. When the chip fetches a row or sprites the processor finishes its writes and waits at its first read. That is enough for borders opened at the sides, the top and the bottom, for FLI pictures, for rows that are put off or asked for late, and for sprites used on line after line.
 - **Timers and ports (both CIAs):** timers once, repeating and chained, time of day clock with alarm, keyboard, both joysticks, NMI from the second chip and RESTORE.
 - **Sound chip (SID):** three voices with triangle, saw, pulse and noise, mixed waves (worked out, not measured from a chip), ring modulation, sync, envelopes with the chip's own curve, and the filter: low, band and high pass with resonance. 8000 samples a second, one channel, from a model that runs four times as fast. Oscillator 3 and envelope 3 can be read. Paddles and the external input can't.
 - **Files:** `.prg`, `.p00`, `.t64` and `.d64` (35 or 40 tracks), with a list to pick from. LOAD and SAVE of a program through the KERNAL work with device 8, including `"*"`, patterns and `"$"`. What a program saves is kept beside the disk image, never in it.
@@ -114,11 +116,13 @@ Under the picture are the three voices (how loud, which note, what shape) and th
 
 ## The picture
 
-The whole 320x200 picture is shown with some of its border, one C64 pixel to one Precursor pixel, or twice as tall. Sixteen colours become black and white by brightness, in one of three styles: lines, dots, or no greys. Each built-in program starts with the style that suits it, until you pick one. Text keeps its contrast: dark backgrounds are black, letters are solid, and when two colours next to each other would look the same, one of them gives way.
+The whole 320x200 picture is shown with some of its border. When a program opens the border, 24 more lines appear above and below (not when it is twice as tall). It is shown one C64 pixel to one Precursor pixel, or twice as tall. Sixteen colours become black and white by brightness, in one of three styles: lines, dots, or no greys. Each built-in program starts with the style that suits it, until you pick one. Text keeps its contrast: dark backgrounds are black, letters are solid, and when two colours next to each other would look the same, one of them gives way.
 
 No flashing: when a quarter of the picture or more would change between light and dark more than three times in a second, the app holds the picture until that is over. This also covers programs you import. It follows the usual guideline for flashes, but it is not a medical safeguard.
 
 ## Speed
+
+These numbers are from 0.1.0. On a computer 0.4.0 needs about a third more work for the pictures, and a quarter more for sound, so expect more here too.
 
 One C64 picture may take 20 ms. On an emulated Precursor, one takes 2 ms at the prompt, 4 to 7 ms in the built-in programs, and 10 ms in the heaviest scene made for the purpose (eight large multicolour sprites on every line, a busy processor). All of them ran at the full 50 pictures a second inside the machine.
 
@@ -151,7 +155,7 @@ The storage can't be asked how full it is, and when it runs out of prepared spac
 ## Limitations
 
 - The filter is even and clean. On real chips it bends the sound, and no two are the same. Samples played through the volume register come out, but dull.
-- Changes in the middle of a line take effect for the whole line. Open side borders, FLI pictures, and demos that count cycles will look wrong or fail.
+- Changes in the middle of a line show in steps of 8 pixels, where a C64 has some of them on the exact pixel. A sprite moved while it is being drawn, and one whose height is changed then, can look different. A timer starts two cycles earlier than on a C64. The tests follow the documentation of the chips. Demos by others haven't been tried, and nothing was compared with a real C64.
 - Disks work through the KERNAL only: LOAD, SAVE, and without ROMs also OPEN, reading, writing and closing files, and deleting them through channel 15. There is no disk drive processor and no serial bus, so fast loaders and copy protection do not work. With your own ROMs, OPEN does not reach the disk.
 - No tape signal (`.tap`), no cartridges, no memory expansion, no NTSC machine (a few American games need one and stop on this one), no paddles or mouse.
 - Without your ROMs there is our own BASIC (see above) and a small stand-in for the most used KERNAL routines. A file that a program has open isn't part of a saved place.

@@ -6,7 +6,7 @@
 //! anyway, stack equal pieces of neighbouring rows, and paint one colour as an
 //! under-layer so that small marks of the other don't cut it up.
 
-use crate::vic::{FB_LEN, HEIGHT, ROW_BYTES, WIDTH};
+use crate::vic::{ROW_BYTES, WHOLE, WIDTH};
 
 /// A rectangle costs as much as this many pixels.
 const RECT: i32 = 27;
@@ -148,7 +148,7 @@ fn last_set(r: &Row, invert: u32, to: i32) -> i32 {
 impl Painter {
     /// For a glass that is all light.
     pub fn new() -> Self {
-        Painter { glass: vec![0xFF; FB_LEN].into_boxed_slice(), under: Layer::default(), over: Layer::default(), pieces: Vec::new() }
+        Painter { glass: vec![0xFF; WHOLE * ROW_BYTES].into_boxed_slice(), under: Layer::default(), over: Layer::default(), pieces: Vec::new() }
     }
 
     /// The glass has been wiped to one colour.
@@ -157,13 +157,13 @@ impl Painter {
     /// The rectangles that turn the glass into `picture`, which it then is.
     pub fn paint(&mut self, picture: &[u8]) -> Strokes<'_> {
         let lit: u32 = picture.chunks_exact(4).step_by(3).map(|c| u32::from_ne_bytes([c[0], c[1], c[2], c[3]]).count_ones()).sum();
-        let under_light = lit as usize > FB_LEN * 8 / 6;
+        let under_light = lit as usize > picture.len() * 8 / 6;
         for l in [&mut self.under, &mut self.over] {
             l.rects.clear();
             l.open.clear();
             l.next.clear();
         }
-        for y in 0..HEIGHT {
+        for y in 0..picture.len() / ROW_BYTES {
             let o = y * ROW_BYTES;
             let (new, old) = (&picture[o..o + ROW_BYTES], &mut self.glass[o..o + ROW_BYTES]);
             self.under.row();
@@ -239,6 +239,7 @@ impl Painter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vic::{FB_LEN, HEIGHT};
 
     fn apply(glass: &mut [u8], s: &Strokes) {
         for (rects, light) in [(s.under, s.under_light), (s.over, !s.under_light)] {

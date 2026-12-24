@@ -70,8 +70,8 @@ pub struct Item {
 }
 
 /// Names that never change, in the order of [`BUILTINS`].
-const IDS: [&str; 14] =
-    ["snake", "maze", "plasma", "rain", "rooftops", "swarm", "raster", "dreadcastle", "gladsheim", "quattro", "2048", "teleporter", "trex", "tunebox"];
+const IDS: [&str; 15] =
+    ["snake", "maze", "plasma", "rain", "rooftops", "swarm", "raster", "dreadcastle", "gladsheim", "quattro", "2048", "teleporter", "trex", "tunebox", "edges"];
 
 /// The machine without a program: a BASIC to write one in.
 pub const BASIC: Item = Item {
@@ -129,7 +129,7 @@ impl Best {
 }
 
 /// The order of the programs on the menu. Their numbers never change.
-pub const MENU: &[usize] = &[4, 5, 0, 13, 6, 2, 1, 3];
+pub const MENU: &[usize] = &[4, 5, 0, 13, 14, 6, 2, 1, 3];
 /// The same for the games by others.
 pub const GAMES: &[usize] = &[8, 7, 12, 9, 10, 11];
 
@@ -329,6 +329,16 @@ pub static BUILTINS: &[Builtin] = &[
         about: "Seven tunes for the C64's sound chip, and a piano that shows what its three voices play. Turn the sound up from the pause menu.",
         keys: "1 to 7 pick a tune, Space the next one",
         prg: include_bytes!("../programs/tunebox.prg"),
+        best: None,
+        port: None,
+        feel: Feel::Hold,
+        by: None,
+    },
+    Builtin {
+        name: "No edges",
+        about: "A sunset over the sea with no border around it. A border can only be left out by a write in one cycle of each line, so this shows how exact the machine is.",
+        keys: "Space puts the border back, and takes it away again",
+        prg: include_bytes!("../programs/edges.prg"),
         best: None,
         port: None,
         feel: Feel::Hold,
@@ -613,6 +623,68 @@ mod tests {
     }
 
     #[test]
+    fn no_edges_opens_the_border_on_every_line_of_every_picture() {
+        let mut m = start("No edges");
+        m.bus.vic.keep_colours();
+        wait(&mut m, 60);
+        assert!(m.wide() && m.shown().len() == crate::vic::WHOLE * crate::vic::ROW_BYTES);
+        // What is on lines 56 to 265 at the very left and right.
+        let edges = |m: &Machine| -> Vec<(u8, u8)> {
+            let c = m.bus.vic.colours.as_ref().unwrap();
+            c.chunks_exact(crate::vic::WIDE).skip(56 - 15).take(210).map(|r| (r[20], r[383])).collect()
+        };
+        let mut seen = std::collections::HashSet::new();
+        for f in 0..1500 {
+            let before = m.bus.vic.opened;
+            m.frame();
+            assert!(m.bus.vic.opened - before >= 210, "picture {f}");
+            let e = edges(&m);
+            seen.insert(e.clone());
+            // The border is blue at the top: between the colours of the sunset it would show.
+            assert!(e[60..68].iter().all(|&(a, b)| a != 6 && b != 6), "picture {f}: {:?}", &e[60..68]);
+        }
+        assert!(seen.len() > 200, "and things pass there: {}", seen.len());
+        m.press_char(' ');
+        wait(&mut m, 20);
+        assert!(edges(&m).iter().all(|&e| e == (0, 0)), "Space puts it back");
+        assert!(m.wide(), "the size stays");
+        wait(&mut m, 20);
+        m.press_char(' ');
+        wait(&mut m, 20);
+        assert!(edges(&m)[60..68].iter().all(|&(a, b)| a != 0 && b != 0));
+    }
+
+    #[test]
+    fn only_a_program_that_opens_the_border_gets_the_larger_picture() {
+        for i in MENU.iter().chain(GAMES) {
+            let b = &BUILTINS[*i];
+            let mut m = if b.by.is_some() { game(b.name) } else { start(b.name) };
+            wait(&mut m, 600);
+            assert_eq!(m.wide(), b.name == "No edges", "{}", b.name);
+            let mut c = Vec::new();
+            let (w, h) = m.in_colour(&mut c);
+            assert_eq!((c.len(), h * crate::vic::ROW_BYTES), (w * h, m.shown().len()));
+            m.reset();
+            assert!(!m.wide());
+        }
+    }
+
+    #[test]
+    fn the_bars_of_the_raster_show_go_all_the_way_across() {
+        let mut m = start("Raster show");
+        m.bus.vic.keep_colours();
+        wait(&mut m, 200);
+        for f in 0..300 {
+            m.frame();
+            let c = m.bus.vic.colours.as_ref().unwrap();
+            for line in 57..124 {
+                let row = &c[(line - 15) * crate::vic::WIDE..][40..340];
+                assert!(row.iter().all(|&p| p == row[0]), "picture {f}, line {line}: {row:?}");
+            }
+        }
+    }
+
+    #[test]
     fn the_raster_show_shows_24_sprites() {
         let mut m = start("Raster show");
         wait(&mut m, 200);
@@ -873,7 +945,7 @@ mod tests {
             for f in 0..4000u64 {
                 m.frame();
                 if f % 2 == 0 {
-                    assert!(calm.allow(m.framebuffer(), f * 20), "{} at {f}", b.name);
+                    assert!(calm.allow(m.shown(), f * 20), "{} at {f}", b.name);
                 }
                 if f > 200 && f % 9 == 0 {
                     seed ^= seed << 13;

@@ -1,5 +1,18 @@
 # Changes
 
+## 0.4.0: Exact enough
+
+- **Cycle by cycle where it matters.** The machine worked line by line. Now a colour, a mode or a scroll value that changes in the middle of a line changes right there, 8 pixels at a time, and the processor waits for the picture chip in the same cycle as on a C64: it can finish its writes, and stops at the first read. Interrupts are noticed at the right instruction.
+- **Open borders.** A program that opens the border, at the sides or at the top and bottom, has it open, with sprites in it. The picture then has 48 more lines.
+- **The well-known tricks work:** a new row of colours on every line (FLI, with its three bad cells at the left), rows put off or asked for late, which moves the screen sideways, and sprites used again on the next line.
+- **No edges:** a sunset at sea that goes on past the edges of the picture, in 210 lines of code counted to the cycle. Eight sprites, five times each. Space puts the border back.
+- A border in the colour of the background is now painted like it, so it can't be seen.
+- All this costs work: a picture takes about a third longer to work out than in 0.3.0, and No edges nearly three times as long as Rooftops, measured on a computer. Not measured on a Precursor, where No edges may drop pictures.
+- Tested against how the chips are documented, and with our own programs. Demos by others haven't been tried.
+- Still not exact: colours change in steps of 8 pixels, a timer starts two cycles early, and a sprite that is moved while it is being drawn can look different.
+- The bars of the raster show now change before the picture begins. Where they did showed as soon as the machine was exact.
+- Places saved with 0.1.0 to 0.3.0 open.
+
 ## 0.3.0: A BASIC of our own
 
 - **The machine says READY, without anybody's ROM.** This BASIC was written from scratch, from how the language is documented to behave. Type a program, run it, stop it, change it, save it.

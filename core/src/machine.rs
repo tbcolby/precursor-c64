@@ -2,7 +2,7 @@
 //! starting programs, and saving the state.
 
 use crate::basic::Basic;
-use crate::cpu::Cpu;
+use crate::cpu::{self, Cpu};
 use crate::disk::Disk;
 use crate::files::Files;
 use crate::joystick::Joystick;
@@ -70,6 +70,9 @@ pub struct Machine {
     /// Joystick port in use: 0 is port 1, 1 is port 2. None: no joystick.
     pub port: Option<usize>,
     restore_frames: u8,
+    /// The program has opened the border: there is more to see than usual.
+    wide: bool,
+    opened: u32,
     /// The port the program seems to read, worked out from time to time.
     guess: Option<usize>,
     pub disk: Option<Disk>,
@@ -128,6 +131,8 @@ impl Machine {
             joystick: Joystick::new(),
             port: None,
             restore_frames: 0,
+            wide: false,
+            opened: 0,
             guess: None,
             disk: None,
             files: Files::default(),
@@ -145,6 +150,7 @@ impl Machine {
         self.keys.clear();
         self.joystick.release();
         self.guess = None;
+        self.wide = false;
         self.bus.reset();
         self.cpu.clock = 0;
         self.cpu.reset(&mut self.bus);
@@ -169,29 +175,73 @@ impl Machine {
     fn run_until(&mut self, end: i32) {
         use crate::cpu::MemAccess;
         loop {
-            if self.bus.limit() <= self.cpu.clock {
+            if self.bus.due() <= self.cpu.clock {
                 self.bus.events(&mut self.cpu.clock);
+            } else if self.bus.limit() <= self.cpu.clock {
+                self.bus.plan();
             }
             if self.cpu.clock >= end {
                 return;
             }
+            // An interrupt is noticed if it comes before the last cycle but one
+            // of an instruction, else after the next.
+            let mut limit = self.bus.limit().min(end);
             if self.bus.nmi {
                 self.bus.nmi = false;
+                self.cpu.clock += self.wait(7, 0b0001_1100);
                 self.cpu.nmi(&mut self.bus);
             } else if self.bus.irq_line() && !self.cpu.halted {
-                self.cpu.irq(&mut self.bus);
+                if self.cpu.irq_due || self.cpu.clock >= self.bus.irq_from + 2 {
+                    if self.cpu.irq_due || self.cpu.p & 4 == 0 {
+                        self.cpu.clock += self.wait(7, 0b0001_1100);
+                    }
+                    self.cpu.irq(&mut self.bus);
+                } else {
+                    limit = self.cpu.clock + 1;
+                }
             }
             self.cpu.irq_due = false;
-            let limit = self.bus.limit().min(end);
+            if self.bus.vic.hold.0 - vic::LONGEST <= self.cpu.clock && !self.cpu.halted {
+                // The chip needs the bus soon: one instruction, which waits at its first read.
+                let op = self.bus.peek(self.cpu.pc);
+                self.cpu.clock += self.wait(cpu::cycles(op), cpu::writes(op));
+                limit = self.cpu.clock + 1;
+            }
             self.cpu.run(&mut self.bus, limit);
             if self.cpu.halted && !self.trap() {
                 // Stopped for good, but the picture goes on.
-                self.cpu.clock = limit.max(self.cpu.clock);
+                self.cpu.clock = self.bus.due().min(end).max(self.cpu.clock);
+            }
+        }
+    }
+
+    /// How long an instruction of so many cycles waits in the middle because the
+    /// picture chip has the bus. It can still write (a bit for each cycle), not read.
+    fn wait(&mut self, cycles: i32, writes: u8) -> i32 {
+        let (from, _) = self.bus.vic.hold;
+        let start = self.cpu.clock;
+        if start >= from || start + cycles <= from {
+            return 0; // before it begins, or after it
+        }
+        match (from - start..cycles).find(|c| writes >> c & 1 == 0) {
+            Some(c) => {
+                let n = self.bus.vic.hold.1 - (start + c);
+                self.bus.vic.release();
+                self.bus.plan();
+                n
+            }
+            // It only writes until its end, and the next one waits from there.
+            None => {
+                self.bus.vic.hold.0 = start + cycles;
+                0
             }
         }
     }
 
     fn end_frame(&mut self) {
+        // By accident it happens too, on a line now and then.
+        self.wide |= self.bus.vic.opened.wrapping_sub(self.opened) >= 40;
+        self.opened = self.bus.vic.opened;
         let clock = self.cpu.clock;
         self.bus.rebase(clock);
         self.cpu.clock -= vic::FRAME_CYCLES;
@@ -244,7 +294,36 @@ impl Machine {
         }
     }
 
-    pub fn framebuffer(&self) -> &[u8] { &self.bus.vic.framebuffer }
+    pub fn framebuffer(&self) -> &[u8] { &self.whole()[vic::MORE * vic::ROW_BYTES..][..vic::FB_LEN] }
+
+    /// What to show: 224 lines, or all 272 if the program uses the border.
+    pub fn shown(&self) -> &[u8] { if self.wide { self.whole() } else { self.framebuffer() } }
+
+    /// The program uses the border.
+    pub fn wide(&self) -> bool { self.wide }
+
+    /// The same picture in colour: a byte a pixel, and how wide and high it is.
+    pub fn in_colour(&self, out: &mut Vec<u8>) -> (usize, usize) {
+        let still;
+        let all = match &self.bus.vic.colours {
+            Some(c) => c,
+            None => {
+                still = self.bus.vic.still(&self.bus.ram);
+                &still
+            }
+        };
+        if self.wide {
+            out.extend_from_slice(all);
+            return (vic::WIDE, vic::WHOLE);
+        }
+        for row in all.chunks_exact(vic::WIDE).skip(vic::MORE).take(HEIGHT) {
+            out.extend_from_slice(&row[vic::SIDE..][..WIDTH]);
+        }
+        (WIDTH, HEIGHT)
+    }
+
+    /// The same with 24 lines more above and below.
+    pub fn whole(&self) -> &[u8] { &self.bus.vic.framebuffer }
 
     /// The joystick port (0 or 1) that the program has been seen reading.
     pub fn guessed_port(&self) -> Option<usize> { self.guess }
@@ -434,6 +513,8 @@ impl Machine {
         s.u16(&mut c.halt_pc);
         c.clock = c.clock.clamp(0, vic::FRAME_CYCLES);
         self.bus.state(s);
+        self.bus.vic.plan_hold(self.cpu.clock);
+        self.bus.plan();
     }
 
     /// Everything needed to go on from here, compressed. ROMs and the disk
@@ -487,7 +568,7 @@ impl Default for Machine {
 }
 
 /// Re-exported for the shell's drawing code.
-pub use vic::{HEIGHT, WIDTH};
+pub use vic::{HEIGHT, WHOLE, WIDTH};
 
 #[cfg(test)]
 mod tests {
@@ -979,6 +1060,242 @@ mod tests {
                     m.run_frame(i % 2 == 0);
                 }
                 assert!((0..20_000).contains(&m.cpu.clock), "{}", m.cpu.clock);
+            }
+        }
+    }
+
+    // ---- cycle by cycle --------------------------------------------------------
+
+    /// A machine in the middle of a program at $1000, on this line and cycle,
+    /// with a screen of solid blocks. Returns it with everything before that done.
+    fn at(code: &[u8], line: i32, cycle: i32) -> Machine { at_with(code, line, cycle, |_| {}) }
+
+    fn at_with(code: &[u8], line: i32, cycle: i32, before: impl Fn(&mut Machine)) -> Machine {
+        let mut m = Machine::new();
+        m.boot();
+        m.bus.write(0xDC0D, 0x7F, m.cpu.clock);
+        m.bus.ram[0x400..0x7E8].fill(0xA0); // white blocks on black, black border
+        m.bus.vic.color_ram.fill(1);
+        for r in 0x20..0x22 {
+            m.bus.vic.registers[r] = 0;
+        }
+        m.bus.vic.keep_colours();
+        m.bus.ram[0xCC] = 1;
+        before(&mut m);
+        m.frame();
+        m.bus.ram[0x1000..0x1000 + code.len()].copy_from_slice(code);
+        // JMP to itself is over exactly when it should be, give or take two.
+        m.bus.ram[0xF00..0xF03].copy_from_slice(&[0x4C, 0x00, 0x0F]);
+        m.cpu.pc = 0xF00;
+        m.cpu.p |= 4;
+        m.bus.vic.draw = true;
+        let to = line * vic::LINE_CYCLES + cycle;
+        m.run_until(to - 12);
+        // The chips up to then, and the processor a little back or on.
+        while m.cpu.clock < to - 3 {
+            m.run_until(m.cpu.clock + 1);
+        }
+        assert!(m.cpu.clock <= to, "{} {to}", m.cpu.clock);
+        m.cpu.clock = to;
+        m.cpu.pc = 0x1000;
+        m
+    }
+
+    /// One instruction; returns the cycle within its line at which the next can begin.
+    fn next(m: &mut Machine) -> i32 {
+        let pc = m.cpu.pc;
+        while m.cpu.pc == pc {
+            m.run_until(m.cpu.clock + 1);
+        }
+        while m.bus.due() <= m.cpu.clock {
+            m.bus.events(&mut m.cpu.clock);
+        }
+        m.cpu.clock % vic::LINE_CYCLES
+    }
+
+    #[test]
+    fn the_processor_waits_at_its_first_read_when_a_row_is_fetched() {
+        // Line 99 is a bad one: the bus is gone from cycle 11 to 54.
+        // (instruction, first cycle, first cycle of the next)
+        for (code, from, to) in [
+            (&[0xEA][..], 9, 54),                 // NOP: done in time, the next one waits
+            (&[0xEA], 8, 10),
+            (&[0xEA], 10, 55),                    // in its second cycle
+            (&[0xAD, 0, 4], 8, 55),               // LDA: the last read
+            (&[0x8D, 0, 4], 8, 54),               // STA: the write gets through
+            (&[0x8D, 0, 4], 9, 56),               // but not the read before it
+            (&[0xEE, 0, 4], 7, 54),               // INC: read, then two writes
+            (&[0xEE, 0, 4], 6, 54),
+            (&[0xEE, 0, 4], 8, 57),               // held at the read
+            (&[0x20, 3, 0x10], 7, 55),            // JSR: two writes, and one more read
+            (&[0x48], 9, 54),
+        ] {
+            let mut m = at(code, 99, from);
+            assert_eq!(next(&mut m), to, "{code:02X?} at {from}");
+        }
+        // On any other line nothing waits.
+        let mut m = at(&[0xAD, 0, 4], 100, 8);
+        assert_eq!(next(&mut m), 12);
+    }
+
+    #[test]
+    fn sprites_take_the_end_of_the_line_and_the_start_of_the_next() {
+        for (mask, begin, end) in [(1, 54, 59), (2, 56, 61), (3, 54, 61), (0b101, 54, 63), (0b1001, 54, 59), (0b1010101, 54, 8), (0x80, 5, 10), (0xFF, 54, 10)] {
+            let mut m = at(&[0xEA; 40], 101, 50);
+            m.bus.vic.registers[0x15] = mask;
+            (0..8).for_each(|n| m.bus.vic.registers[n * 2 + 1] = 101);
+            m.bus.vic.plan_hold(m.cpu.clock);
+            m.bus.plan();
+            if mask == 0x80 {
+                (0..7).for_each(|_| _ = next(&mut m));
+                assert_eq!(m.cpu.clock % 63, 1);
+            }
+            let (mut last, mut found) = (m.cpu.clock, None);
+            for _ in 0..12 {
+                next(&mut m);
+                if m.cpu.clock - last > 2 && found.is_none() {
+                    found = Some((last % 63, m.cpu.clock % 63));
+                }
+                last = m.cpu.clock;
+            }
+            // Two cycles a NOP: it stops in the one that reads first.
+            let (a, b) = found.unwrap();
+            assert!((begin - 2..=begin).contains(&a) && (end % 63..=(end + 1) % 63).contains(&b), "{mask:b}: {a} to {b}");
+        }
+    }
+
+    #[test]
+    fn an_interrupt_needs_two_cycles_before_an_instruction_ends() {
+        // The line begins in the n-th cycle of a LDA $0400,X (4) followed by NOPs.
+        for cycle in 59..=62 {
+            let code = [0xBD, 0, 4, 0xEA, 0xEA, 0xEA];
+            let mut m = at(&code, 149, cycle);
+            m.bus.write(0xD012, 150, m.cpu.clock);
+            m.bus.write(0xD019, 0xFF, m.cpu.clock);
+            m.bus.write(0xD01A, 1, m.cpu.clock);
+            m.cpu.p &= !4;
+            m.run_until(m.cpu.clock + 1);
+            // On the stack afterwards: where it was interrupted.
+            while m.cpu.pc >= 0x1000 && m.cpu.pc < 0x1010 {
+                m.run_until(m.cpu.clock + 1);
+            }
+            let back = m.bus.ram[0x100 + m.cpu.sp as usize + 2..][..1][0];
+            let want = if cycle + 4 >= 63 + 2 { 3 } else { 4 };
+            assert_eq!(back, want, "{cycle}");
+        }
+    }
+
+    fn whole_row(m: &Machine, line: usize) -> &[u8] { &m.bus.vic.colours.as_ref().unwrap()[(line - 15) * vic::WIDE..][..vic::WIDE] }
+
+    /// Let the rest of the frame pass.
+    fn finish(m: &mut Machine) {
+        m.bus.ram[0x1100..0x1103].copy_from_slice(&[0x4C, 0, 0x11]);
+        m.cpu.pc = 0x1100;
+        m.run_until(vic::FRAME_CYCLES);
+    }
+
+    #[test]
+    fn a_colour_changes_where_the_beam_is() {
+        // STY $D020 writes in its fourth cycle, on a line with an open window.
+        for cycle in [20, 33, 47] {
+            let mut m = at_with(&[0x8C, 0x21, 0xD0], 101, cycle - 3, |m| m.bus.ram[0x400..0x7E8].fill(0x20));
+            m.cpu.y = 1;
+            next(&mut m);
+            finish(&mut m);
+            let x = 24 + (cycle as usize - 14) * 8;
+            let row = whole_row(&m, 101);
+            assert_eq!((row[x - 1], row[x], row[24 + 327], row[24 + 328]), (0, 1, 1, 0), "{cycle}");
+            assert!(whole_row(&m, 100)[40..300].iter().all(|&c| c == 0) && whole_row(&m, 102)[40..300].iter().all(|&c| c == 1));
+            // The one-bit picture changed in the same place.
+            let y = (101 - 15) * vic::ROW_BYTES;
+            let bits = &m.whole()[y..y + vic::ROW_BYTES];
+            assert!(bits[..cycle as usize - 14].iter().all(|&b| b == 0) && bits[cycle as usize - 14] != 0, "{bits:?}");
+        }
+    }
+
+    #[test]
+    fn the_border_stays_open_if_it_is_told_in_the_right_cycle() {
+        for cycle in 53..=57 {
+            // DEC $D016 writes twice, the new number in its sixth cycle.
+            let mut m = at_with(&[0xCE, 0x16, 0xD0, 0xEE, 0x16, 0xD0], 101, cycle - 5, |m| {
+                m.bus.vic.registers[0x16] = 8;
+                m.bus.vic.registers[0x20] = 2;
+            });
+            m.bus.ram[0x400..0x7E8].fill(0xA0);
+            next(&mut m);
+            next(&mut m);
+            finish(&mut m);
+            let open = cycle == 55;
+            let (a, b) = (whole_row(&m, 101), whole_row(&m, 102));
+            assert_eq!(a[vic::WIDE - 1] == 0, open, "{cycle}: right");
+            assert_eq!(b[0] == 0, open, "{cycle}: left of the next");
+            assert_eq!((b[vic::WIDE - 1], whole_row(&m, 103)[0]), (2, 2), "then it is back");
+        }
+    }
+
+    #[test]
+    fn a_row_can_be_fetched_on_every_line() {
+        // A new bad line each line, asked for in cycle 13: another row of colours.
+        let mut m = at(&[0x8E, 0x11, 0xD0], 101, 10);
+        m.bus.vic.color_ram.fill(3);
+        m.cpu.x = 0x18 | 101 & 7;
+        let rc = 101 - 99;
+        // The character shows the line it is on: one more dot on each.
+        for r in 0..8 {
+            m.bus.ram[0x3000 + 8 + r] = 0x80 >> r;
+            m.bus.ram[0x3000 + 0xFF * 8 + r] = 0;
+        }
+        m.bus.ram[0x400..0x7E8].fill(1);
+        m.bus.write(0xD018, 0x1C, m.cpu.clock);
+        next(&mut m);
+        finish(&mut m);
+        let row = whole_row(&m, 101);
+        let first = |cell: usize| row[32 + cell * 8..40 + cell * 8].iter().position(|&c| c == 3);
+        // The first three cells come too early. The others have the new colour,
+        // and the counter of lines goes on.
+        assert_eq!((first(0), first(1), first(2), first(3), first(39)), (None, None, None, Some(rc), Some(rc)));
+    }
+
+    #[test]
+    fn a_row_fetched_late_moves_the_screen_to_the_right() {
+        // The first row would come on line 55. It is asked for in the middle of 50.
+        let mut m = at_with(&[0x8E, 0x11, 0xD0], 50, 20 - 3, |m| {
+            m.bus.vic.registers[0x11] = 0x1F;
+            for i in 0..1000 {
+                m.bus.ram[0x400 + i] = if i % 40 == 0 { 0xA0 } else { 0x20 }; // a line down the left edge
+            }
+        });
+        m.cpu.x = 0x1A;
+        assert_eq!(next(&mut m), 54, "and the processor waits");
+        finish(&mut m);
+        let edge = |line: usize| whole_row(&m, line)[32..352].iter().position(|&c| c == 1);
+        // The row that was asked for late is in its place, all that follow aren't.
+        assert_eq!((edge(51), edge(58), edge(130)), (Some(0), Some(6 * 8), Some(6 * 8)), "20 - 14 cells");
+    }
+
+    #[test]
+    fn a_sprite_keeps_its_row_when_the_line_is_drawn_again() {
+        // A new colour in the middle of the line, right of a sprite and through it.
+        for (cycle, tall) in [(16, 0), (18, 0), (30, 0), (16, 1), (18, 1)] {
+            for line in [101, 105, 121] {
+                let setup = |m: &mut Machine| {
+                    m.bus.ram[0x400..0x7E8].fill(0x20);
+                    for r in 0..21 {
+                        m.bus.ram[0x3000 + r * 3..][..3].copy_from_slice(&[0xFF, (r as u8) << 3 | 1, 0xFF]);
+                    }
+                    m.bus.ram[0x7F8] = 0xC0;
+                    for (r, v) in [(0, 60), (1, 100), (0x15, 1), (0x17, tall), (0x27, 1), (0x10, 0)] {
+                        m.bus.write(0xD000 + r, v, m.cpu.clock);
+                    }
+                };
+                let mut plain = at_with(&[0xEA], line, cycle - 3, setup);
+                finish(&mut plain);
+                let mut m = at_with(&[0x8C, 0x21, 0xD0], line, cycle - 3, setup);
+                m.cpu.y = 6;
+                next(&mut m);
+                finish(&mut m);
+                let white = |m: &Machine| whole_row(m, line as usize).iter().map(|&c| c == 1).collect::<Vec<_>>();
+                assert!(white(&m).contains(&true) && white(&m) == white(&plain), "{cycle} {tall} {line}");
             }
         }
     }

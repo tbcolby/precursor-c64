@@ -9,7 +9,7 @@ use crate::cia::{Cia, NEVER};
 use crate::cpu::MemAccess;
 use crate::sid::Sid;
 use crate::state::State;
-use crate::vic::{Vic, FRAME_CYCLES};
+use crate::vic::{Vic, FRAME_CYCLES, LONGEST};
 
 pub const BASIC_LEN: usize = 8192;
 pub const KERNAL_LEN: usize = 8192;
@@ -66,6 +66,10 @@ pub struct C64Memory {
     /// The non-maskable interrupt line has gone down since it was last taken.
     pub nmi: bool,
     limit: i32,
+    /// When a chip next has something to do.
+    due: i32,
+    /// Since when the interrupt line is down.
+    pub irq_from: i32,
     pub watch: Watch,
 }
 
@@ -92,6 +96,8 @@ impl C64Memory {
             nmi_line: false,
             nmi: false,
             limit: 0,
+            due: 0,
+            irq_from: i32::MIN / 2,
             watch: Watch::default(),
         };
         mem.reset();
@@ -200,7 +206,10 @@ impl C64Memory {
     fn io_read(&mut self, addr: u16, now: i32) -> u8 {
         let reg = addr as u8;
         match addr >> 8 & 15 {
-            0..=3 => self.vic.read(reg, now),
+            0..=3 => {
+                self.vic.catch_up(now, &self.ram);
+                self.vic.read(reg, now)
+            }
             4..=7 => self.sid.read(reg, now),
             8..=11 => self.vic.color_ram[addr as usize & 0x3FF] | 0xF0,
             12 => match reg & 15 {
@@ -237,9 +246,10 @@ impl C64Memory {
     #[inline(never)]
     fn io_write(&mut self, addr: u16, val: u8, now: i32) -> bool {
         let reg = addr as u8;
+        let irq = self.irq_line();
         match addr >> 8 & 15 {
             0..=3 => {
-                if !self.vic.write(reg, val, now) {
+                if !self.vic.write(reg, val, now, &self.ram) {
                     return false;
                 }
             }
@@ -263,7 +273,11 @@ impl C64Memory {
             }
             _ => return false,
         }
+        let was = irq;
         self.plan();
+        if !was {
+            self.irq_from = now;
+        }
         if self.nmi || self.irq_line() {
             self.limit = i32::MIN; // let the machine have a look
         }
@@ -281,19 +295,30 @@ impl C64Memory {
 
     /// Work out how long the CPU may run without a look at the chips.
     pub fn plan(&mut self) {
-        self.limit = self.vic.line_at.min(self.vic.raster_at).min(self.cia1.next).min(self.cia2.next);
+        self.due = self.vic.line_at.min(self.vic.raster_at).min(self.cia1.next).min(self.cia2.next);
+        self.limit = self.due.min(self.vic.hold.0 - LONGEST);
     }
 
     /// Do everything that is due. Moves `clock` on by the cycles the VIC takes.
     pub fn events(&mut self, clock: &mut i32) {
         loop {
+            let irq = self.irq_line();
             if self.vic.raster_at <= *clock {
+                self.irq_from = if irq { self.irq_from } else { self.vic.raster_at };
                 self.vic.raster_event();
             }
+            // In the order that they come: the processor can be far ahead.
+            if self.vic.hold.0 <= (*clock).min(self.vic.line_at) {
+                *clock += self.vic.release();
+            }
             if self.vic.line_at <= *clock {
-                *clock += self.vic.next_line(&self.ram);
+                let irq = self.irq_line();
+                let at = self.vic.line_at;
+                self.vic.next_line(&self.ram);
+                self.irq_from = if !irq && self.irq_line() { at } else { self.irq_from };
             }
             if self.cia1.next <= *clock {
+                self.irq_from = if self.irq_line() { self.irq_from } else { self.cia1.next };
                 self.cia1.sync(*clock);
             }
             if self.cia2.next <= *clock {
@@ -301,7 +326,7 @@ impl C64Memory {
                 self.nmi_edge();
             }
             self.plan();
-            if self.limit > *clock {
+            if self.due() > *clock {
                 return;
             }
         }
@@ -317,9 +342,13 @@ impl C64Memory {
         self.cia1.rebase(FRAME_CYCLES);
         self.cia2.rebase(FRAME_CYCLES);
         self.sid.last -= FRAME_CYCLES;
+        self.irq_from = self.irq_from.saturating_sub(FRAME_CYCLES).max(i32::MIN / 2);
         self.plan();
         debug_assert!(self.limit < NEVER);
     }
+
+    /// When [`C64Memory::events`] is needed next.
+    pub fn due(&self) -> i32 { self.due.min(self.vic.hold.0) }
 
     pub(crate) fn state(&mut self, s: &mut State) {
         let (mut ddr, mut port) = (self.ddr, self.port);

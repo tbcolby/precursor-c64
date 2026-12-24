@@ -33,6 +33,25 @@ static CYCLES: [u8; 256] = [
     2,6,2,8,3,3,5,5,2,2,2,2,4,4,6,6, 2,5,2,8,4,4,6,6,2,4,2,7,4,4,7,7,
 ];
 
+/// Cycles of an instruction, without those for crossing a page or branching.
+pub fn cycles(op: u8) -> i32 { CYCLES[op as usize] as i32 }
+
+/// In which of its cycles an instruction writes, a bit for each.
+pub fn writes(op: u8) -> u8 {
+    let last = 1u8 << (CYCLES[op as usize] - 1);
+    match op {
+        0x00 => 0b0001_1100,
+        0x20 => 0b0001_1000,
+        0x08 | 0x48 => last,
+        // Stores.
+        0x81 | 0x83..=0x87 | 0x8C..=0x8F | 0x91 | 0x93..=0x97 | 0x99 | 0x9B..=0x9F => last,
+        // Reads that end in 2 or A and have no address, and all that change memory.
+        _ if op & 0x1F == 0x0A || op & 0x1F == 0x1A || op & 0x1F == 0x02 || op & 0x1F == 0x12 || op & 0xE0 == 0x80 || op & 0xE0 == 0xA0 => 0,
+        _ if op & 3 == 2 && op & 0xF != 0x2 || op & 3 == 3 && op & 0x1F != 0x0B => last | last >> 1,
+        _ => 0,
+    }
+}
+
 /// What the CPU is wired to.
 pub trait MemAccess {
     /// `now` is the time of the access, for chips whose registers depend on it.

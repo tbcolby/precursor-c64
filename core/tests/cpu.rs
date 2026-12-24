@@ -659,3 +659,39 @@ fn arithmetic_matches_a_bit_by_bit_adder_for_all_inputs() {
         }
     }
 }
+
+/// Which cycles of an instruction write decides where it waits for the picture chip.
+#[test]
+fn the_table_of_writes_is_what_the_instructions_do() {
+    use c64_core::cpu::{cycles, writes};
+    struct Log(Ram, Vec<i32>);
+    impl MemAccess for Log {
+        fn read(&mut self, a: u16, n: i32) -> u8 { self.0.read(a, n) }
+        fn write(&mut self, _: u16, _: u8, n: i32) -> bool {
+            self.1.push(n);
+            false
+        }
+        fn write_back(&mut self, _: u16, _: u8, n: i32) { self.1.push(n); }
+        fn code(&mut self, pc: u16) -> usize { pc as usize }
+        fn byte(&self, at: usize) -> u8 { self.0.byte(at) }
+    }
+    for op in 0..=255u8 {
+        // $4010 with no page crossed; the pointers in page zero lead there too.
+        let mut ram = Ram(vec![0x40; 65536]);
+        ram.0[0x200..0x203].copy_from_slice(&[op, 0x10, 0x40]);
+        let (mut cpu, mut m) = (Cpu::new(), Log(ram, vec![]));
+        cpu.pc = 0x200;
+        cpu.sp = 0x80;
+        cpu.run(&mut m, 1);
+        if cpu.halted {
+            continue;
+        }
+        let mask = writes(op);
+        assert_eq!(m.1.is_empty(), mask == 0, "{op:02X}");
+        // Writes to pages 0 and 1 come without a time: only chips need it.
+        for t in m.1.iter().filter(|&&t| t != 0) {
+            assert!(mask >> t & 1 != 0, "{op:02X} writes in cycle {t}, not {mask:b}");
+        }
+        assert!(mask == 0 || (mask as u32) >> cycles(op) == 0, "{op:02X}");
+    }
+}

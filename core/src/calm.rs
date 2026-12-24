@@ -5,12 +5,11 @@
 //! quarter of the view. A picture that would go over it isn't shown: the one
 //! before stays until enough time has passed.
 
-use crate::vic::{FB_LEN, ROW_BYTES};
+use crate::vic::ROW_BYTES;
 
-/// Blocks of 24 by 28 pixels.
+/// Blocks of 24 by 28 pixels, or 34 when the border is open.
 const ACROSS: usize = ROW_BYTES / 3;
 const DOWN: usize = 8;
-const ROWS: usize = FB_LEN / ROW_BYTES / DOWN;
 const BLOCKS: usize = ACROSS * DOWN;
 /// Changes of brightness in a second that are fine: three there and back.
 const MOST: usize = 6;
@@ -44,12 +43,13 @@ impl Calm {
         // Times start one window in, so that 0 is long ago.
         let now = now_ms + WINDOW_MS;
         let mut next = [(0u8, false); BLOCKS];
+        let rows = picture.len() / ROW_BYTES / DOWN;
         let mut many = 0;
         for (i, (b, n)) in self.blocks.iter().zip(&mut next).enumerate() {
-            let (x, y) = (i % ACROSS * 3, i / ACROSS * ROWS);
+            let (x, y) = (i % ACROSS * 3, i / ACROSS * rows);
             // Every third line is enough, and doesn't favour one of the patterns.
             let mut lit = 0;
-            for r in (y..y + ROWS).step_by(3) {
+            for r in (y..y + rows).step_by(3) {
                 let o = r * ROW_BYTES + x;
                 lit += u32::from_le_bytes([picture[o], picture[o + 1], picture[o + 2], 0]).count_ones();
             }
@@ -84,6 +84,7 @@ impl Calm {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vic::FB_LEN;
 
     /// Show pictures 25 times a second for some seconds. How many got through,
     /// and the most changes of brightness of the whole in a second.

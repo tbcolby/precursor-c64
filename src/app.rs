@@ -9,7 +9,7 @@ use c64_core::inside::{self, Glance};
 use c64_core::joystick::{Feel, FIRE};
 use c64_core::calm::Calm;
 use c64_core::keyboard::{function_key, EXTRA_KEYS};
-use c64_core::machine::{LaunchError, Machine, RomMode, RomSet, Start, FRAME_US, HEIGHT, WIDTH};
+use c64_core::machine::{LaunchError, Machine, RomMode, RomSet, Start, FRAME_US, HEIGHT, WHOLE, WIDTH};
 use c64_core::memory::joy;
 use c64_core::pace::Pace;
 use c64_core::paint::Painter;
@@ -299,6 +299,8 @@ pub struct App {
     /// Show what the chips do under the picture; what is there now, and since when.
     below: bool,
     glance: Option<Glance>,
+    /// The picture on the screen has the border in it.
+    wide: bool,
     glanced: u64,
     tell: Option<Box<dyn Fn(bool)>>,
     /// Somebody wants the picture in colour. The page always does.
@@ -358,6 +360,7 @@ impl App {
             playing: false,
             below: true,
             glance: None,
+            wide: false,
             glanced: 0,
             tell: None,
             colours: Cell::new(cfg!(target_arch = "wasm32")),
@@ -501,17 +504,15 @@ impl App {
     #[allow(dead_code)]
     pub fn render(&mut self, out: &mut [i16]) -> bool { self.speaker.synth().render(out) }
 
-    /// The last whole picture in the C64's sixteen colours, a byte a pixel.
+    /// The last whole picture in the C64's sixteen colours, a byte a pixel, and
+    /// its size: 336 by 224, or 384 by 272 once a program has opened the border.
     #[allow(dead_code)]
     pub fn picture(&self, out: &mut Vec<u8>) -> (u16, u16) {
         out.clear();
         self.colours.set(true);
         let Some(m) = self.machine.as_ref().filter(|_| self.mode == Mode::Running) else { return (0, 0) };
-        match &m.bus.vic.colours {
-            Some(c) => out.extend_from_slice(c),
-            None => out.extend_from_slice(&m.bus.vic.still(&m.bus.ram)),
-        }
-        (WIDTH as u16, HEIGHT as u16)
+        let (w, h) = m.in_colour(out);
+        (w as u16, h as u16)
     }
 
     /// What is inside the machine now, as JSON.
@@ -542,7 +543,7 @@ impl App {
                 if what == "step" { m.step() } else { m.run_frame(true) }
                 Self::pass_on(m, &self.speaker);
                 let now = self.clock.elapsed_ms();
-                let calm = self.machine.as_ref().is_some_and(|m| self.calm.allow(m.framebuffer(), now));
+                let calm = self.machine.as_ref().is_some_and(|m| self.calm.allow(m.shown(), now));
                 if self.overlay == Overlay::None && calm && self.paint() {
                     self.screen.flush();
                 }
@@ -1173,9 +1174,13 @@ impl App {
             if told && !over {
                 self.draw_info(true);
             }
+            if self.wide != self.is_wide() {
+                self.draw_running(); // the program has opened the border
+                return;
+            }
             let start = self.clock.elapsed_ms();
             // A picture that would flash is left out.
-            let calm = self.machine.as_ref().is_some_and(|m| self.calm.allow(m.framebuffer(), start));
+            let calm = self.machine.as_ref().is_some_and(|m| self.calm.allow(m.shown(), start));
             self.pending = calm && self.paint() || found || over || told;
             if now >= self.glanced + GLANCE_MS && !over {
                 self.pending |= self.draw_glance();
@@ -1714,7 +1719,16 @@ impl App {
     }
 
     /// Height of the C64's picture on the screen.
-    fn picture_height(&self) -> isize { HEIGHT as isize * if self.tall { 2 } else { 1 } }
+    /// There is no room for more lines when they are twice as tall.
+    fn is_wide(&self) -> bool { !self.tall && self.machine.as_ref().is_some_and(|m| m.wide()) }
+
+    fn picture_height(&self) -> isize {
+        match (self.tall, self.is_wide()) {
+            (true, _) => 2 * HEIGHT as isize,
+            (_, true) => WHOLE as isize,
+            _ => HEIGHT as isize,
+        }
+    }
 
     /// Where the line about the arrows is.
     fn stick_line(&self) -> (isize, isize) {
@@ -1866,12 +1880,14 @@ impl App {
     fn draw_running(&mut self) {
         let Some(m) = self.machine.as_ref() else { return };
         let (size, height) = (self.screen.size(), self.picture_height());
-        let fb = m.framebuffer();
+        let wide = self.is_wide();
+        let fb = if wide { m.whole() } else { m.framebuffer() };
         // Start from the colour that most of the picture has.
-        let light = fb.iter().map(|b| b.count_ones() as usize).sum::<usize>() > WIDTH * HEIGHT / 2;
+        let light = fb.iter().map(|b| b.count_ones() as usize).sum::<usize>() > fb.len() * 4;
         let colour = if light { PixelColor::Light } else { PixelColor::Dark };
         self.screen.fill(Point::new(0, 0), Point::new(size.x - 1, height - 1), colour);
         self.painter.wiped(light);
+        self.wide = wide;
         self.paint();
         self.over_shown = self.ending().is_some();
         self.draw_info(true);
@@ -1884,7 +1900,7 @@ impl App {
     /// Bring the picture on the screen up to date. False if it was.
     fn paint(&mut self) -> bool {
         let Some(m) = self.machine.as_ref() else { return false };
-        let strokes = self.painter.paint(m.framebuffer());
+        let strokes = self.painter.paint(if self.wide { m.whole() } else { m.framebuffer() });
         if strokes.is_empty() {
             return false;
         }

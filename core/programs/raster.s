@@ -287,24 +287,20 @@ colours: lda #$3b
  ldy $d012
 i1: cpy $d012         ; wait for the next line
  beq i1
- nop                 ; and until this one is under way
- nop
- nop
- nop
- sta $d021
+ sta $d021           ; before the picture begins, and before a row is fetched
  lda bars,x
  iny
  inx
  cpx #65
  bne i1
+ lda #6              ; the balls hang in the blue
 i2: cpy $d012
  beq i2
+ sta $d021
  lda #$1b
  sta $d011
  lda #8
  sta $d016
- lda #6              ; the balls hang in the blue
- sta $d021
  ldx #0
 again8: jsr eight
  inc zpart

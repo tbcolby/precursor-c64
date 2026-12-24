@@ -1,11 +1,12 @@
 //! VIC-II (PAL 6569), one raster line at a time, drawn in one bit.
 //!
 //! Each line is worked out at cycle [`LINE_AT`] with the registers as they are
-//! then: a change made before the left edge of the picture shows on that line,
-//! a later one on the next. That covers raster splits, smooth scrolling,
-//! multiplexed sprites and an open upper and lower border. What it can't show
-//! is a change half way along a line, open side borders, and tricks that need
-//! the exact cycle (DMA delay, sprite crunching).
+//! then. That is all most lines need. If a register changes while the beam is on
+//! its way, the rest of the line is worked out again from that cycle on: so
+//! colours split along a line, the border opens at the sides, and a row of
+//! letters can be fetched on every line, or from the middle of one.
+//!
+//! When the chip needs the bus, the processor waits: see [`Vic::hold`].
 
 use crate::memory::{RamArray, CHARGEN_AT};
 use crate::state::State;
@@ -24,8 +25,30 @@ pub const ROW_BYTES: usize = 1 + 40 + 1;
 pub const WIDTH: usize = ROW_BYTES * 8;
 pub const HEIGHT: usize = 224;
 pub const FB_LEN: usize = ROW_BYTES * HEIGHT;
+/// All that is worked out: 24 lines more at the top and at the bottom, for
+/// programs that open the border there.
+pub const WHOLE: usize = HEIGHT + 2 * MORE;
+pub const MORE: usize = 24;
 /// Raster line of the first row, and rows and columns of border.
-const FIRST_LINE: i32 = 39;
+const FIRST_LINE: i32 = 15;
+/// The picture in colour has this much more border at each side.
+pub const SIDE: usize = 24;
+pub const WIDE: usize = WIDTH + 2 * SIDE;
+
+/// Cycles, counted from 0 at the start of a line. A row of letters is fetched
+/// from the first of these, until the second; the processor can wait from before.
+const FETCH: i32 = 11;
+const FETCHED: i32 = 54;
+/// What is written in this cycle shows at the left edge of the picture.
+const EDGE_AT: i32 = 14;
+/// The border closes at the right if it isn't told otherwise in this very cycle.
+const SHUT_AT: i32 = 55;
+/// The end of a line for the counters of rows and letters, and for sprites that begin.
+const ROW_DONE: i32 = 57;
+const SPRITES_AT: i32 = 55;
+/// Longer than any instruction.
+pub const LONGEST: i32 = 8;
+const NEVER: i32 = i32::MAX / 2;
 pub const BORDER_ROWS: usize = 12;
 
 const IRQ_RASTER: u8 = 1;
@@ -48,9 +71,9 @@ struct Mixed {
 pub struct Vic {
     pub registers: [u8; 64],
     pub color_ram: Box<[u8; 1024]>,
-    /// 336x224, 1 bit per pixel, 42 bytes per row, 1 is lit.
+    /// 336x272, 1 bit per pixel, 42 bytes per row, 1 is lit.
     pub framebuffer: Box<[u8]>,
-    /// The same picture in the sixteen colours, a byte a pixel, if somebody wants it.
+    /// The same picture in the sixteen colours, a byte a pixel, 384x272, if somebody wants it.
     pub colours: Option<Box<[u8]>>,
     /// Turn the picture into pixels? Everything else happens either way.
     pub draw: bool,
@@ -72,6 +95,27 @@ pub struct Vic {
     rc: usize,
     display: bool,
     border: bool,
+    /// The border was on when this line began; it stays open at its right end.
+    side: bool,
+    open: bool,
+    /// Something was shown where the border usually is, in how many lines so far.
+    pub opened: u32,
+    /// The end of the line has been worked out; its sprites have been picked.
+    row_done: bool,
+    picked: bool,
+    /// The sprites are at their next row, and those on their last one until then.
+    advanced: bool,
+    last: u8,
+    /// When the present row began to be fetched, if that was too late.
+    since: i32,
+    /// Cells that passed before that.
+    skip: usize,
+    /// Where the sprites are on this line.
+    sx: [i32; 8],
+    /// From when and until when the chip has the bus next.
+    pub hold: (i32, i32),
+    /// It has had it until then.
+    held: i32,
     matrix: [u8; 40],
     colors: [u8; 40],
     /// Cells of this row that need solid colours to be read, see `look`.
@@ -88,6 +132,9 @@ pub struct Vic {
 impl Default for Vic {
     fn default() -> Self { Self::new() }
 }
+
+/// Left of everything.
+const NOWHERE: i32 = -200;
 
 /// Double each bit of a nibble.
 const DOUBLE: [u8; 16] =
@@ -117,7 +164,7 @@ impl Vic {
         let mut v = Vic {
             registers: [0; 64],
             color_ram: Box::new([0; 1024]),
-            framebuffer: vec![0; FB_LEN].into_boxed_slice(),
+            framebuffer: vec![0; ROW_BYTES * WHOLE].into_boxed_slice(),
             colours: None,
             draw: true,
             tones: Tones::new(Style::Lines),
@@ -133,6 +180,18 @@ impl Vic {
             rc: 7,
             display: false,
             border: true,
+            side: true,
+            open: false,
+            opened: 0,
+            row_done: true,
+            picked: false,
+            advanced: true,
+            last: 0,
+            since: i32::MIN / 2,
+            skip: 0,
+            sx: [0; 8],
+            hold: (NEVER, NEVER),
+            held: i32::MIN / 2,
             matrix: [0; 40],
             colors: [0; 40],
             plain: [false; 40],
@@ -206,9 +265,355 @@ impl Vic {
         }
     }
 
-    /// Returns true if an interrupt may have to be taken, now or at another time.
-    pub fn write(&mut self, reg: u8, val: u8, now: i32) -> bool {
+    /// Is a row of letters fetched on this line?
+    fn is_bad(&self, line: i32) -> bool {
+        self.fetching && (0x30..=0xF7).contains(&line) && line as u8 & 7 == self.registers[0x11] & 7
+    }
+
+    /// Sprites that begin on this line.
+    fn begin(&self, line: i32) -> u8 {
+        let on = self.registers[0x15] & !self.staying();
+        if on == 0 {
+            return 0;
+        }
+        // Mostly none does: look at two registers at a time, which are X and Y.
+        let line2 = line as u32 & 0xFF;
+        let line2 = line2 << 24 | line2 << 8;
+        let r = &self.registers;
+        let none = |i: usize| {
+            let v = (u32::from_le_bytes([r[i], r[i + 1], r[i + 2], r[i + 3]]) ^ line2) & 0xFF00_FF00;
+            v & 0xFF00_0000 != 0 && v & 0xFF00 != 0
+        };
+        if none(0) && none(4) && none(8) && none(12) {
+            return 0;
+        }
+        (0..8).filter(|n| on >> n & 1 != 0 && self.registers[n * 2 + 1] == line as u8).fold(0, |m, n| m | 1 << n)
+    }
+
+    /// The active sprites without those that end with this line.
+    fn staying(&self) -> u8 { if self.advanced { self.active } else { self.active & !self.last } }
+
+    fn last_rows(&self) -> u8 {
+        if self.active == 0 {
+            return 0;
+        }
+        let again = self.registers[0x17] & !self.second; // the same row once more
+        (0..8).filter(|&n| self.place[n] >= 60).fold(0, |m, n| m | 1 << n) & self.active & !again
+    }
+
+    /// The sprites go to their next row.
+    fn advance(&mut self) {
+        if core::mem::replace(&mut self.advanced, true) {
+            return;
+        }
+        if self.active != 0 {
+            for n in 0..8 {
+                let bit = 1u8 << n;
+                if self.active & bit == 0 {
+                    continue;
+                }
+                if self.registers[0x17] & bit != 0 {
+                    self.second ^= bit;
+                    if self.second & bit != 0 {
+                        continue;
+                    }
+                }
+                self.place[n] += 3;
+                if self.place[n] >= 63 {
+                    self.active &= !bit;
+                }
+            }
+        }
+    }
+
+    /// Pick the sprites that begin on the line before `self.line`.
+    fn pick(&mut self) {
+        if core::mem::replace(&mut self.picked, true) {
+            return;
+        }
+        self.advance();
+        let new = self.begin(if self.line == 0 { LINES - 1 } else { self.line - 1 });
+        if new != 0 {
+            self.active |= new;
+            self.second &= !new;
+            (0..8).filter(|n| new >> n & 1 != 0).for_each(|n| self.place[n] = 0);
+        }
+    }
+
+    /// Work out when the chip has the bus next. Called whenever that may have changed.
+    pub fn plan_hold(&mut self, now: i32) {
+        let now = now.max(self.held);
+        let (mut line, mut start) = (self.line, self.line_at - LINE_AT);
+        self.hold = (NEVER, NEVER);
+        // Before a line's own cycle comes, the end of the one before it still counts.
+        let before = now < start;
+        if before {
+            line -= 1;
+            start -= LINE_CYCLES;
+        }
+        let (bad, next) = (self.is_bad(line), before && self.is_bad(line + 1));
+        let sprites = self.registers[0x15] | self.active != 0;
+        if !(bad || next || sprites) {
+            return;
+        }
+        let mut hold = (NEVER, NEVER);
+        // In the order of time: join those that touch, and stop at the first gap after `now`.
+        let mut add = |from: i32, to: i32| -> bool {
+            if from <= hold.1 && hold.0 != NEVER {
+                hold.1 = hold.1.max(to);
+            } else if hold.0 == NEVER || hold.1 <= now {
+                hold = (from, to);
+            } else {
+                return true;
+            }
+            false
+        };
+        let late = if self.since > start { self.since + 1 } else { start };
+        'all: {
+            if !before && sprites {
+                // Its first cycles, for the sprites that the line before didn't get to.
+                let mask = if self.picked { self.staying() } else { self.staying() | self.begin(if line == 0 { LINES - 1 } else { line - 1 }) };
+                if Self::sprite_holds(mask, start - LINE_CYCLES, &mut add) {
+                    break 'all;
+                }
+            }
+            if bad && add((start + FETCH).max(late), start + FETCHED) {
+                break 'all;
+            }
+            if before && sprites {
+                let mask = if self.picked { self.staying() } else { self.staying() | self.begin(line) };
+                if Self::sprite_holds(mask, start, &mut add) {
+                    break 'all;
+                }
+            }
+            if next {
+                add(start + LINE_CYCLES + FETCH, start + LINE_CYCLES + FETCHED);
+            }
+        }
+        if hold.1 > now {
+            self.hold = (hold.0.max(self.held), hold.1);
+        }
+    }
+
+    /// The chip has had the bus. Returns for how long the processor waited.
+    pub fn release(&mut self) -> i32 {
+        let (from, to) = self.hold;
+        self.held = to;
+        self.plan_hold(to);
+        to - from
+    }
+
+    /// The end of a line: two cycles for each sprite, and three before the first of a row.
+    fn sprite_holds(mask: u8, start: i32, add: &mut impl FnMut(i32, i32) -> bool) -> bool {
+        let (mut left, mut at) = (mask as u32, start + FETCHED);
+        while left != 0 {
+            // A row of sprites, which one that is missing doesn't interrupt.
+            let skip = left.trailing_zeros();
+            left >>= skip;
+            let gap = (!(left | left << 1)).trailing_zeros().max(1);
+            let row = left & ((1 << gap) - 1);
+            let last = 31 - row.leading_zeros();
+            at += 2 * skip as i32;
+            if add(at, at + 5 + 2 * last as i32) {
+                return true;
+            }
+            left >>= last + 1;
+            at += 2 * (last as i32 + 1);
+        }
+        false
+    }
+
+    /// Everything up to `now` that a register may depend on.
+    pub fn catch_up(&mut self, now: i32, mem: &RamArray) {
+        if self.raster_at <= now {
+            self.raster_event();
+        }
+        if self.line_at <= now {
+            self.next_line(mem);
+        }
+    }
+
+    /// The cycle of the line that has been drawn last, or None if that is over.
+    fn cycle(&self, now: i32) -> Option<i32> {
+        let c = now - (self.line_at - LINE_AT - LINE_CYCLES);
+        (LINE_AT..LINE_CYCLES).contains(&c).then_some(c)
+    }
+
+    /// Returns true if an interrupt may have to be taken or the processor has to
+    /// wait, now or at another time.
+    pub fn write(&mut self, reg: u8, val: u8, now: i32, mem: &RamArray) -> bool {
+        self.catch_up(now, mem);
         let r = reg as usize & 0x3F;
+        let old = self.registers[r];
+        let cycle = self.cycle(now);
+        match r {
+            // What the line did before this counts.
+            0x01 | 0x03 | 0x05 | 0x07 | 0x09 | 0x0B | 0x0D | 0x0F | 0x15 | 0x17 => {
+                if now - (self.line_at - LINE_AT - LINE_CYCLES) >= SPRITES_AT {
+                    self.pick();
+                }
+                self.registers[r] = val;
+                if r == 0x17 {
+                    self.last = self.last_rows();
+                }
+                if val != old {
+                    self.plan_hold(now);
+                    return true;
+                }
+                return false;
+            }
+            0x11 => {
+                if now - (self.line_at - LINE_AT - LINE_CYCLES) >= ROW_DONE {
+                    self.end_row();
+                }
+                let line = self.raster_line(now);
+                let was = self.is_bad(line);
+                let again = self.write_plain(r, val, now);
+                if self.is_bad(line) && !was {
+                    self.since = now;
+                    if cycle.is_some_and(|c| c < FETCHED) {
+                        self.late_row(now, mem);
+                    }
+                }
+                if (val ^ old) & 0x7F != 0 {
+                    self.patch(cycle, 1, mem);
+                    self.plan_hold(now);
+                }
+                return again;
+            }
+            _ => {}
+        }
+        let again = self.write_plain(r, val, now);
+        let changed = val ^ old;
+        if changed == 0 {
+            return again;
+        }
+        match r {
+            0x27..=0x2E if !self.has_dots(mem, r - 0x27) => {}
+            0x20..=0x2E if changed & 15 != 0 => self.patch(cycle, 0, mem),
+            0x16 => {
+                if cycle == Some(SHUT_AT) && old & 8 != 0 && val & 8 == 0 {
+                    self.open = true;
+                    self.opened = self.opened.wrapping_add(1);
+                    self.patch(cycle, -1, mem);
+                }
+                // Without a picture there is nothing to scroll: only the edge moves.
+                let empty = !self.display && self.registers[0x11] & 0x60 == 0 && mem[self.at(0x3FFF)] == 0 && (changed & 0x10) == 0;
+                let from = cycle.map(|c| if empty && c > EDGE_AT { c.max(EDGE_AT + 38) } else { c });
+                self.patch(from, 1, mem);
+            }
+            0x18 => self.patch(cycle, 1, mem),
+            0x1B..=0x1D => self.patch(cycle, 0, mem),
+            0..=0x10 if self.active != 0 => {
+                if let Some(c) = cycle {
+                    // A sprite that has begun goes on; one that is still to come moves.
+                    let beam = (c - EDGE_AT) * 8;
+                    let mut moved = false;
+                    for n in (0..8).filter(|n| if r == 0x10 { changed >> n & 1 != 0 } else { *n == r / 2 }) {
+                        let x = self.sprite_x(n);
+                        if self.sx[n] >= beam && self.active >> n & 1 != 0 {
+                            self.sx[n] = if x >= beam { x } else { NOWHERE };
+                            moved |= self.has_dots(mem, n);
+                        }
+                    }
+                    if moved {
+                        self.patch(cycle, 0, mem);
+                    }
+                }
+            }
+            _ => {}
+        }
+        again
+    }
+
+    /// A row of letters is asked for when the line has begun: what has passed
+    /// stays as it was, and the first three come before the bus is free.
+    fn late_row(&mut self, now: i32, mem: &RamArray) {
+        let c = now - (self.line_at - LINE_AT - LINE_CYCLES);
+        if !self.display {
+            self.skip = (c - EDGE_AT).clamp(0, 39) as usize;
+            self.display = true;
+        }
+        self.fetch(mem, (c + 1 - EDGE_AT) as usize - self.skip, 3);
+        self.vc_base = self.vc_base.wrapping_sub(self.skip) & 0x3FF;
+        self.matrix.rotate_right(self.skip);
+        self.colors.rotate_right(self.skip);
+        self.look(mem);
+    }
+
+    /// Read a row of the screen, from this cell on. The first few of them are
+    /// what is on the bus while the processor still has it.
+    fn fetch(&mut self, mem: &RamArray, from: usize, lost: usize) {
+        let m = self.at((self.registers[0x18] as usize & 0xF0) << 6);
+        for i in from..40 {
+            let vc = (self.vc_base + i) & 0x3FF;
+            (self.matrix[i], self.colors[i]) = if i < from + lost { (0xFF, 15) } else { (mem[m + vc], self.color_ram[vc]) };
+        }
+    }
+
+    /// The counters at the end of a line.
+    fn end_row(&mut self) {
+        if core::mem::replace(&mut self.row_done, true) {
+            return;
+        }
+        let bad = self.is_bad(self.line - 1);
+        if self.skip > 0 {
+            self.matrix.rotate_left(self.skip);
+            self.colors.rotate_left(self.skip);
+        }
+        if self.display {
+            if self.rc == 7 {
+                self.vc_base = (self.vc_base + 40) & 0x3FF;
+                self.display = bad;
+            } else {
+                self.vc_base = (self.vc_base + self.skip) & 0x3FF;
+            }
+        }
+        self.skip = 0;
+        if self.display {
+            self.rc = (self.rc + 1) & 7;
+        }
+    }
+
+    /// Where a sprite is in the picture, as its registers have it.
+    fn sprite_x(&self, n: usize) -> i32 {
+        let r = &self.registers;
+        let x = (r[n * 2] as i32 | (r[0x10] as i32 >> n & 1) << 8) - 16;
+        if x >= 480 { x - 504 } else { x }
+    }
+
+    /// Does a sprite have anything to show on this line?
+    fn has_dots(&self, mem: &RamArray, n: usize) -> bool {
+        let row = self.place[n] as usize;
+        let data = (self.pointer(mem, n) as usize) << 6;
+        (row..row + 3).any(|i| mem[self.at(data + i)] != 0)
+    }
+
+    /// Draw a line again from where the beam is. The sequencer is `late` cells
+    /// behind what goes out.
+    fn patch(&mut self, cycle: Option<i32>, late: i32, mem: &RamArray) {
+        let Some(c) = cycle.filter(|_| self.draw) else { return };
+        let from = (c - EDGE_AT + late).max(0) as usize;
+        let row = self.line - 1 - FIRST_LINE;
+        if from >= ROW_BYTES || !(0..WHOLE as i32).contains(&row) {
+            return;
+        }
+        let y = row as usize;
+        let hits = (self.hit_sprites, self.hit_background, self.flags, self.irq);
+        let line = self.compose(mem, y, from);
+        (self.hit_sprites, self.hit_background, self.flags, self.irq) = hits;
+        self.framebuffer[y * ROW_BYTES + from..(y + 1) * ROW_BYTES].copy_from_slice(&line[from..]);
+        if let Some(mut c) = self.colours.take() {
+            let mut whole = [0u8; WIDE];
+            self.colour_line(mem, &mut whole);
+            let from = if from == 0 { 0 } else { SIDE + from * 8 };
+            c[y * WIDE + from..(y + 1) * WIDE].copy_from_slice(&whole[from..]);
+            self.colours = Some(c);
+        }
+    }
+
+    /// Returns true if an interrupt may have to be taken, now or at another time.
+    fn write_plain(&mut self, r: usize, val: u8, now: i32) -> bool {
         if r == 0x19 {
             self.flags &= !val;
             self.raise(0);
@@ -261,6 +666,11 @@ impl Vic {
         }
         self.line = 0;
         self.line_at = LINE_AT;
+        self.since = self.since.saturating_sub(FRAME_CYCLES).max(i32::MIN / 2);
+        self.held = self.held.saturating_sub(FRAME_CYCLES).max(i32::MIN / 2);
+        if self.hold.0 != NEVER {
+            self.hold = (self.hold.0 - FRAME_CYCLES, self.hold.1 - FRAME_CYCLES);
+        }
     }
 
     pub fn bg_color(&self) -> u8 { self.registers[0x21] & 0x0F }
@@ -287,8 +697,16 @@ impl Vic {
         if a & 0x3000 == 0x1000 && self.bank & 0x4000 == 0 { CHARGEN_AT + (a & 0x0FFF) } else { self.bank | a & 0x3FFF }
     }
 
-    /// Do one raster line. Returns the cycles taken from the CPU.
-    pub fn next_line(&mut self, mem: &RamArray) -> i32 {
+    /// Do one raster line.
+    pub fn next_line(&mut self, mem: &RamArray) {
+        self.end_row();
+        self.pick();
+        // The border as the line before left it.
+        self.side = !self.open || self.side && self.border;
+        self.open = false;
+        self.row_done = false;
+        self.picked = false;
+        let start = self.line_at - LINE_AT;
         let line = self.line;
         self.line += 1;
         self.line_at += LINE_CYCLES;
@@ -306,38 +724,26 @@ impl Vic {
             self.border = false;
         }
 
-        let mut stolen = 0;
-        if self.fetching && (0x30..=0xF7).contains(&line) && line as u8 & 7 == r11 & 7 {
-            // A bad line: the chip reads a row of the screen and stops the CPU.
-            self.display = true;
-            self.rc = 0;
-            let m = self.at((self.registers[0x18] as usize & 0xF0) << 6);
-            for i in 0..40 {
-                let vc = (self.vc_base + i) & 0x3FF;
-                self.matrix[i] = mem[m + vc];
-                self.colors[i] = self.color_ram[vc];
+        if self.is_bad(line) {
+            // A bad line: the chip reads a row of the screen. If it was asked for
+            // too late, the first cells are lost, and the row isn't a new one.
+            let late = self.since - start;
+            if !(LINE_AT - 1..=LINE_CYCLES).contains(&late) {
+                self.rc = 0;
             }
-            stolen = 43;
+            self.display = true;
+            let lost = if (FETCH..LINE_CYCLES).contains(&late) { late + 1 - FETCH } else { 0 };
+            self.fetch(mem, 0, lost as usize);
             if self.draw {
                 self.look(mem);
             }
         }
-
-        let enabled = self.registers[0x15];
-        if enabled & !self.active != 0 {
-            let y = (if line == 0 { LINES - 1 } else { line - 1 }) as u8;
-            for n in 0..8 {
-                let bit = 1 << n;
-                if enabled & !self.active & bit != 0 && self.registers[n * 2 + 1] == y {
-                    self.active |= bit;
-                    self.place[n] = 0;
-                    self.second &= !bit;
-                }
-            }
+        if self.active != 0 {
+            self.sx = core::array::from_fn(|n| self.sprite_x(n));
         }
 
         let row = line - FIRST_LINE;
-        let row = (0..HEIGHT as i32).contains(&row).then_some(row as usize);
+        let row = (0..WHOLE as i32).contains(&row).then_some(row as usize);
         if self.draw {
             if let Some(y) = row {
                 self.draw_line(mem, y);
@@ -347,43 +753,15 @@ impl Vic {
             if self.active & !self.hit_background != 0 {
                 self.foreground(mem, &mut fg);
             }
-            self.sprites(mem, &mut fg, None);
+            self.sprites(mem, &mut fg, None, 0);
         }
         if self.draw && row.is_none() && self.active != 0 {
-            self.sprites(mem, &mut [0; ROW_BYTES], None);
+            self.sprites(mem, &mut [0; ROW_BYTES], None, 0);
         }
 
-        if self.display {
-            if self.rc == 7 {
-                self.vc_base = (self.vc_base + 40) & 0x3FF;
-                self.display = false;
-            } else {
-                self.rc += 1;
-            }
-        }
-        if self.active != 0 {
-            let mut gap = true;
-            for n in 0..8 {
-                let bit = 1u8 << n;
-                if self.active & bit == 0 {
-                    gap = true;
-                    continue;
-                }
-                stolen += if gap { 5 } else { 2 };
-                gap = false;
-                if self.registers[0x17] & bit != 0 {
-                    self.second ^= bit;
-                    if self.second & bit != 0 {
-                        continue;
-                    }
-                }
-                self.place[n] += 3;
-                if self.place[n] >= 63 {
-                    self.active &= !bit;
-                }
-            }
-        }
-        stolen
+        self.advanced = false;
+        self.last = self.last_rows();
+        self.plan_hold(start + LINE_AT);
     }
 
     /// Before a row of cells is drawn: which have lettering that a grey would
@@ -452,53 +830,96 @@ impl Vic {
     }
 
     fn draw_line(&mut self, mem: &RamArray, y: usize) {
+        let line = self.compose(mem, y, 0);
+        if !((MORE + BORDER_ROWS..MORE + BORDER_ROWS + 200).contains(&y) || self.border && self.side) {
+            self.opened = self.opened.wrapping_add(1);
+        }
+        let o = y * ROW_BYTES;
+        self.framebuffer[o..o + ROW_BYTES].copy_from_slice(&line);
+        if let Some(mut c) = self.colours.take() {
+            self.colour_line(mem, (&mut c[y * WIDE..(y + 1) * WIDE]).try_into().unwrap());
+            self.colours = Some(c);
+        }
+    }
+
+    /// A line of the picture as it would be if the registers were like this all
+    /// along. It has to be right only from byte `from` on.
+    fn compose(&mut self, mem: &RamArray, y: usize, from: usize) -> [u8; ROW_BYTES] {
         let pat = *self.tones.row(y);
-        let edge = pat[self.tones.tone(self.border_color()) as usize];
+        // A border in the colour of the paper isn't meant to be seen.
+        let same = (self.registers[0x20] ^ self.registers[0x21]) & 15 == 0 && self.registers[0x11] & 0x20 == 0;
+        let edge = pat[if same { self.tones.paper(self.border_color()) } else { self.tones.tone(self.border_color()) } as usize];
         let mut line = [edge; ROW_BYTES];
-        if self.border {
+        if self.border && self.side && !self.open {
             if self.active != 0 {
-                self.sprites(mem, &mut [0; ROW_BYTES], None);
+                self.sprites(mem, &mut [0; ROW_BYTES], None, 0);
             }
-        } else {
+            return line;
+        }
+        if self.border || !self.side || self.open {
+            // Where the border is missing there is nothing but paper.
+            self.mix();
+            line = [pat[self.mixed.papers[0] as usize]; ROW_BYTES];
+        }
+        let mut fg = [0u8; ROW_BYTES];
+        if !self.border {
             let shift = self.registers[0x16] as u32 & 7;
             if shift == 0 {
-                self.cells(mem, &pat, (&mut line[1..41]).try_into().unwrap());
+                self.window(mem, &pat, (&mut line[1..41]).try_into().unwrap());
             } else {
                 // Patterns turned so that they are in place again after scrolling.
                 let turned = pat.map(|p| p.rotate_left(shift));
                 let mut cells = [0u8; 40];
-                let mut c = self.cells(mem, &turned, &mut cells) as u32;
+                let mut c = self.window(mem, &turned, &mut cells) as u32;
                 for (o, &cell) in line[1..41].iter_mut().zip(&cells) {
                     c = c << 8 | cell as u32;
                     *o = (c >> shift) as u8;
                 }
             }
             if self.active != 0 {
-                let mut fg = [0u8; ROW_BYTES];
                 self.foreground(mem, &mut fg);
-                self.sprites(mem, &mut fg, Some((&mut line, &pat)));
             }
+        }
+        if self.active != 0 {
+            self.sprites(mem, &mut fg, Some((&mut line, &pat)), from);
+        }
+        let narrow = self.registers[0x16] & 8 == 0;
+        if self.side {
             line[0] = edge;
-            line[41] = edge;
-            if self.registers[0x16] & 8 == 0 {
+            if self.border {
+                line[..41].fill(edge); // it only opens at the right
+            } else if narrow {
                 // 38 columns: 7 pixels more on the left, 9 on the right.
                 line[1] = edge & 0xFE | line[1] & 0x01;
+            }
+        }
+        if !self.open {
+            line[41] = edge;
+            if narrow {
                 line[39] = edge & 0x01 | line[39] & 0xFE;
                 line[40] = edge;
             }
         }
-        let o = y * ROW_BYTES;
-        self.framebuffer[o..o + ROW_BYTES].copy_from_slice(&line);
-        if let Some(mut c) = self.colours.take() {
-            self.colour_line(mem, (&mut c[y * WIDTH..(y + 1) * WIDTH]).try_into().unwrap());
-            self.colours = Some(c);
+        line
+    }
+
+    /// The cells of a line, those before a late row included.
+    fn window(&mut self, mem: &RamArray, pat: &[u8; 9], out: &mut [u8; 40]) -> u8 {
+        let gap = self.cells(mem, pat, out);
+        if self.skip > 0 {
+            let mut idle = [0u8; 40];
+            self.display = false;
+            self.cells(mem, pat, &mut idle);
+            self.display = true;
+            out[..self.skip].copy_from_slice(&idle[..self.skip]);
         }
+        gap
     }
 
     /// Keep the picture in colour too, from the next frame on.
     pub fn keep_colours(&mut self) {
         if self.colours.is_none() {
-            self.colours = Some(vec![0; WIDTH * HEIGHT].into_boxed_slice());
+            self.colours = Some(vec![0; WIDE * WHOLE].into_boxed_slice());
         }
     }
 
@@ -540,26 +961,28 @@ impl Vic {
 
     /// One line in colour, a pixel at a time: slow and plain. For looking on
     /// from outside; the Precursor's own screen never needs it.
-    fn colour_line(&self, mem: &RamArray, out: &mut [u8; WIDTH]) {
+    fn colour_line(&self, mem: &RamArray, out: &mut [u8; WIDE]) {
         let r = &self.registers;
         let c = |n: usize| r[n] & 15;
         out.fill(c(0x20));
-        if self.border {
+        if self.border && self.side && !self.open {
             return;
         }
+        out.fill(c(0x21));
         let (ecm, bmm, mcm) = (r[0x11] & 0x40 != 0, r[0x11] & 0x20 != 0, r[0x16] & 0x10 != 0);
         let shift = r[0x16] as usize & 7;
         let base = (r[0x18] as usize & 0x0E) << 10;
         // The colour, and whether it is in front, of each pixel of the window.
-        let mut front = [false; WIDTH];
-        for x in 0..320 {
-            let o = x + 8;
+        let mut front = [false; WIDE];
+        for x in 0..if self.border { 0 } else { 320 } {
+            let o = x + 8 + SIDE;
             out[o] = if ecm && (bmm || mcm) { 0 } else { c(0x21) };
             let Some(x) = x.checked_sub(shift) else { continue };
             let (i, bit) = (x / 8, 7 - x % 8);
             let vc = (self.vc_base + i) & 0x3FF;
-            let (m, own) = if self.display { (self.matrix[i], self.colors[i] & 15) } else { (0, 0) };
-            let a = match (self.display, bmm) {
+            let display = self.display && i >= self.skip;
+            let (m, own) = if display { (self.matrix[i], self.colors[i] & 15) } else { (0, 0) };
+            let a = match (display, bmm) {
                 (false, _) => 0x3FFF,
                 (_, true) => base & 0x2000 | vc << 3 | self.rc,
                 _ => base | (m as usize & if ecm { 0x3F } else { 0xFF }) << 3 | self.rc,
@@ -578,29 +1001,32 @@ impl Vic {
                 _ => if one != 0 { if mcm { own & 7 } else { own } } else { c(0x21) },
             };
         }
-        let mut taken = [false; WIDTH];
+        let mut taken = [false; WIDE];
         for n in 0..8 {
             if self.active >> n & 1 == 0 {
                 continue;
             }
             let data = (self.pointer(mem, n) as usize) << 6 | self.place[n] as usize;
             let bits = (0..3).fold(0u32, |v, i| v << 8 | mem[self.at(data + i)] as u32);
-            let x = (r[n * 2] as i32 | (r[0x10] as i32 >> n & 1) << 8) - 16;
-            let x = if x >= 480 { x - 504 } else { x };
+            let x = self.sx[n] + SIDE as i32;
             let (multi, wide, under) = (r[0x1C] >> n & 1 != 0, r[0x1D] >> n & 1, r[0x1B] >> n & 1 != 0);
             for i in 0..24i32 << wide {
                 let bit = 23 - (i >> wide) as u32;
                 let v = if multi { bits >> (bit & !1) & 3 } else { (bits >> bit & 1) * 2 };
-                let Some(o) = usize::try_from(x + i).ok().filter(|&o| o < WIDTH && v != 0) else { continue };
+                let Some(o) = usize::try_from(x + i).ok().filter(|&o| o < WIDE && v != 0) else { continue };
                 if core::mem::replace(&mut taken[o], true) || under && front[o] {
                     continue;
                 }
                 out[o] = [0, c(0x25), c(0x27 + n), c(0x26)][v as usize];
             }
         }
-        let (left, right) = if r[0x16] & 8 != 0 { (8, 328) } else { (15, 319) };
-        out[..left].fill(c(0x20));
-        out[right..].fill(c(0x20));
+        let (left, right) = if r[0x16] & 8 != 0 { (SIDE + 8, SIDE + 328) } else { (SIDE + 15, SIDE + 319) };
+        if self.side {
+            out[..if self.border { right } else { left }].fill(c(0x20));
+        }
+        if !self.open {
+            out[right..].fill(c(0x20));
+        }
     }
 
     /// Work out the tones for the colours in $D021 to $D024 again if they have changed.
@@ -712,7 +1138,8 @@ impl Vic {
 
     /// Put the active sprites into a line, last to first, and find collisions.
     /// `fg` says where the picture is in front. Pixels only if `into` is given.
-    fn sprites(&mut self, mem: &RamArray, fg: &mut [u8; ROW_BYTES], mut into: Option<(&mut [u8; ROW_BYTES], &[u8; 9])>) {
+    /// Sprites that end before byte `from` are left out.
+    fn sprites(&mut self, mem: &RamArray, fg: &mut [u8; ROW_BYTES], mut into: Option<(&mut [u8; ROW_BYTES], &[u8; 9])>, from: usize) {
         let pointers = self.at((self.registers[0x18] as usize & 0xF0) << 6 | 0x3F8);
         let r = &self.registers;
         let behind = into.as_ref().map(|(l, _)| **l);
@@ -720,7 +1147,7 @@ impl Vic {
         let (mut hits, mut hit_bg) = (0u8, 0u8);
         for n in (0..8).rev() {
             let bit = 1u8 << n;
-            if self.active & bit == 0 {
+            if self.active & bit == 0 || self.sx[n] + 48 <= from as i32 * 8 {
                 continue;
             }
             let data = (mem[pointers + n] as usize) << 6 | self.place[n] as usize;
@@ -728,8 +1155,7 @@ impl Vic {
             if b == [0; 3] {
                 continue;
             }
-            let x = (r[n * 2] as i32 | (r[0x10] as i32 >> n & 1) << 8) - 16;
-            let x = if x >= 480 { x - 504 } else { x };
+            let x = self.sx[n];
             let multi = r[0x1C] & bit != 0;
             let wide = r[0x1D] & bit != 0;
             // Three bytes at the top of 64 bits, doubled if expanded.
@@ -789,6 +1215,8 @@ impl Vic {
     }
 
     pub(crate) fn state(&mut self, s: &mut State) {
+        self.end_row();
+        self.pick();
         s.bytes(&mut self.registers);
         s.bytes(&mut self.color_ram[..]);
         s.i32(&mut self.line);
@@ -814,6 +1242,10 @@ impl Vic {
         self.line = self.line.clamp(0, LINES);
         self.line_at = self.line * LINE_CYCLES + LINE_AT;
         self.raise(0);
+        (self.row_done, self.picked, self.skip, self.side, self.open) = (true, false, 0, true, false);
+        self.advanced = true;
+        (self.since, self.held) = (i32::MIN / 2, i32::MIN / 2);
+        self.sx = core::array::from_fn(|n| self.sprite_x(n));
     }
 }
 
@@ -840,14 +1272,17 @@ mod tests {
             Rig { m, now: 0 }
         }
 
-        fn set(&mut self, r: u8, v: u8) { self.m.vic.write(r, v, self.now); }
+        fn set(&mut self, r: u8, v: u8) { self.m.vic.write(r, v, self.now, &self.m.ram); }
 
         /// Up to the start of a raster line.
         fn until(&mut self, line: i32) -> i32 {
             let mut stolen = 0;
             while self.m.vic.line < line {
                 self.now = self.m.vic.line_at;
-                stolen += self.m.vic.next_line(&self.m.ram);
+                self.m.vic.next_line(&self.m.ram);
+                while self.m.vic.hold.0 < self.m.vic.line_at {
+                    stolen += self.m.vic.release();
+                }
             }
             self.now = line * LINE_CYCLES;
             stolen
@@ -860,7 +1295,7 @@ mod tests {
             s
         }
 
-        fn px(&self, x: usize, y: usize) -> bool { self.m.vic.framebuffer[y * ROW_BYTES + x / 8] >> (7 - x % 8) & 1 != 0 }
+        fn px(&self, x: usize, y: usize) -> bool { self.m.vic.framebuffer[(y + MORE) * ROW_BYTES + x / 8] >> (7 - x % 8) & 1 != 0 }
 
         /// Lit pixels in a row, as ranges.
         fn runs(&self, y: usize) -> Vec<(usize, usize)> {
@@ -1001,7 +1436,7 @@ mod tests {
         r.set(0x16, 0x0C);
         r.set(0x20, 1);
         r.frame();
-        let y = (100 - FIRST_LINE) as usize;
+        let y = (100 - FIRST_LINE) as usize - MORE;
         assert_eq!((r.runs(y - 1), r.runs(y)), (vec![(8, 328)], vec![(0, 8), (12, 336)]));
     }
 
@@ -1099,20 +1534,20 @@ mod tests {
             }
         }
         let mut m = C64Memory::new();
-        m.vic.write(0x12, 100, 0);
-        m.vic.write(0x1A, 1, 0);
+        m.vic.write(0x12, 100, 0, &m.ram);
+        m.vic.write(0x1A, 1, 0, &m.ram);
         assert_eq!(m.vic.raster_at, 6300);
         assert_eq!((m.vic.read(0x12, 6299), m.vic.read(0x12, 6300)), (99, 100));
         assert_eq!((m.vic.read(0x12, 300 * 63), m.vic.read(0x11, 300 * 63) & 0x80), (44, 0x80));
         m.vic.raster_event();
         assert!(m.vic.irq);
         assert_eq!(m.vic.raster_at, 6300 + FRAME_CYCLES);
-        m.vic.write(0x19, 1, 6310);
+        m.vic.write(0x19, 1, 6310, &m.ram);
         assert!(!m.vic.irq);
         // Asking for the line that is being shown interrupts at once.
-        m.vic.write(0x12, 120, 120 * 63 + 5);
+        m.vic.write(0x12, 120, 120 * 63 + 5, &m.ram);
         assert!(m.vic.irq);
-        m.vic.write(0x11, 0x9B, 0); // line 376: never
+        m.vic.write(0x11, 0x9B, 0, &m.ram); // line 376: never
         assert!(m.vic.raster_at > FRAME_CYCLES * 2);
     }
 
@@ -1181,7 +1616,7 @@ mod tests {
             let c = r.m.vic.colours.clone().unwrap();
             for y in 0..HEIGHT {
                 for x in 0..WIDTH {
-                    let v = c[y * WIDTH + x];
+                    let v = c[(y + MORE) * WIDE + SIDE + x];
                     if v < 2 {
                         assert_eq!(r.px(x, y), v == 1, "round {round}, {x} {y}, {:02X?}", r.m.vic.registers);
                     }

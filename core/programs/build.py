@@ -3,8 +3,8 @@
 
     python3 core/programs/build.py      # writes every .prg
 
-Three programs have their source in .s files next to this one (rooftops, swarm,
-raster); {name} in them is filled in with a table made here.
+Some programs have their source in .s files next to this one (rooftops, swarm,
+raster, tunebox, edges); {name} in them is filled in with a table made here.
 
 The .prg files are checked in, so building the app doesn't need Python. No
 Commodore code or data is used.
@@ -1125,5 +1125,5 @@ rowh: '''+by([(0x400+40*i)>>8 for i in range(25)]))
 exec(open(os.path.join(os.path.dirname(os.path.abspath(__file__)),'pictures.py')).read())
 B=os.path.dirname(os.path.abspath(__file__))
 tunebox=source('tunebox',**TUNEBOX)
-for n,b in dict(tunebox=tunebox,rooftops=rooftops,swarm=swarm,raster=raster,snake=snake,maze=maze,plasma=plasma,rain=rain).items():
+for n,b in dict(edges=edges,tunebox=tunebox,rooftops=rooftops,swarm=swarm,raster=raster,snake=snake,maze=maze,plasma=plasma,rain=rain).items():
     open(f'{B}/{n}.prg','wb').write(b); print(n,len(b),'bytes, ends at',hex(0x801+len(b)-2))
