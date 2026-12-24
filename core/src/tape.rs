@@ -129,6 +129,14 @@ impl Tape {
         Some(&self.now)
     }
 
+    /// The newest was at this time, now that it is known.
+    pub fn set_time(&mut self, when: u64) {
+        match self.steps.back_mut() {
+            Some(s) => s.when = when,
+            None => self.first = when,
+        }
+    }
+
     /// The machine where we are.
     pub fn here(&self) -> &[u8] { &self.now }
 

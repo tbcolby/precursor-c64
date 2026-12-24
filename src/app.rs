@@ -103,6 +103,7 @@ enum Pause {
     Picture,
     Size,
     Below,
+    Flashes,
     Reset,
     Restart,
     Leave,
@@ -301,6 +302,11 @@ pub struct App {
     /// Page of the credits.
     page: usize,
     calm: Calm,
+    /// The setting: programs may flash as they like.
+    flashes: bool,
+    /// The last picture would have flashed. The one before it, in color, if somebody asks for those.
+    held: bool,
+    before: (Vec<u8>, (usize, usize)),
     /// False if there wasn't memory for disk images.
     roomy: bool,
     painter: Painter,
@@ -393,6 +399,9 @@ impl App {
             games_open: false,
             page: 0,
             calm: Calm::new(),
+            flashes: false,
+            held: false,
+            before: Default::default(),
             roomy: true,
             painter: pages::painter(),
             hurry: 0,
@@ -571,12 +580,18 @@ impl App {
 
     /// The last whole picture in the C64's sixteen colours, a byte a pixel, and
     /// its size: 336 by 224, or 384 by 272 once a program has opened the border.
+    /// While a program flashes too fast it stays as it is, like the screen.
     #[allow(dead_code)]
     pub fn picture(&self, out: &mut Vec<u8>) -> (u16, u16) {
         out.clear();
         self.colours.set(true);
         let Some(m) = self.machine.as_ref().filter(|_| self.mode == Mode::Running) else { return (0, 0) };
-        let (w, h) = m.in_colour(out);
+        let (w, h) = if self.held && !self.before.0.is_empty() {
+            out.extend_from_slice(&self.before.0);
+            self.before.1
+        } else {
+            m.in_colour(out)
+        };
         (w as u16, h as u16)
     }
 
@@ -639,7 +654,7 @@ impl App {
                 }
                 Self::pass_on(m, &self.speaker);
                 let now = self.clock.elapsed_ms();
-                let calm = self.machine.as_ref().is_some_and(|m| self.calm.allow(m.shown(), now));
+                let calm = self.may_show(now);
                 if self.look.is_some() {
                     self.draw_look(false);
                 } else if self.overlay == Overlay::None && calm && self.paint() {
@@ -780,7 +795,7 @@ impl App {
 
     fn save_look(&self) {
         let style = LOOKS.iter().position(|&s| s == self.style).unwrap_or(0);
-        vault::save(&self.kept(), "_look", &[style as u8, self.tall as u8, self.loud as u8, self.below as u8]);
+        vault::save(&self.kept(), "_look", &[style as u8, self.tall as u8, self.loud as u8, self.below as u8, self.flashes as u8]);
     }
 
     /// Who made the running program, if it is a game by somebody else.
@@ -1282,11 +1297,12 @@ impl App {
                 // A picture that takes long to paint waits until the program has
                 // caught up, but not for ever.
                 draw &= !late || i == frames || now >= self.shown + LONGEST_WAIT_MS;
-                let whole = m.run_frame(draw && (i == frames || late));
+                let draw = draw && (i == frames || late);
+                let whole = match &mut self.past {
+                    Some(p) => p.run_frame(m, draw),
+                    None => m.run_frame(draw),
+                };
                 Self::pass_on(m, &self.speaker);
-                if let Some(p) = self.past.as_mut().filter(|_| whole) {
-                    p.follow(m);
-                }
                 if !whole {
                     self.hit = m.take_hit();
                     self.open_look();
@@ -1331,7 +1347,7 @@ impl App {
             }
             let start = self.clock.elapsed_ms();
             // A picture that would flash is left out.
-            let calm = self.machine.as_ref().is_some_and(|m| self.calm.allow(m.shown(), start));
+            let calm = self.may_show(start);
             self.pending = calm && self.paint() || found || over || told;
             if now >= self.glanced + GLANCE_MS && !over {
                 self.pending |= self.draw_glance();
@@ -1344,6 +1360,18 @@ impl App {
             }
             self.show(end);
         }
+    }
+
+    /// May the machine's picture be shown, or would that flash?
+    fn may_show(&mut self, now: u64) -> bool {
+        let Some(m) = &self.machine else { return false };
+        // It looks at them even if it isn't asked, and so knows what was before.
+        self.held = !self.calm.allow(m.shown(), now) && !self.flashes;
+        if self.colours.get() && !self.held {
+            self.before.0.clear();
+            self.before.1 = m.in_colour(&mut self.before.0);
+        }
+        !self.held
     }
 
     /// Show what has been painted, if the last picture was long enough ago.
@@ -1463,11 +1491,12 @@ impl App {
     }
 
     fn draw_rewind(&mut self, full: bool) {
-        let Some(m) = self.machine.as_ref() else { return };
-        let now = self.clock.elapsed_ms();
+        if self.machine.is_none() {
+            return;
+        }
         let size = self.screen.size();
         let full = full || self.wide != self.is_wide();
-        self.stale = !self.calm.allow(m.shown(), now) && !full;
+        self.stale = !self.may_show(self.clock.elapsed_ms()) && !full;
         if full {
             self.wide = self.is_wide();
             self.on_screen = None;
@@ -1937,7 +1966,7 @@ impl App {
                 self.draw_look(true);
                 return;
             }
-            let calm = self.machine.as_ref().is_some_and(|m| self.calm.allow(m.shown(), start));
+            let calm = self.may_show(start);
             self.pending = calm && self.paint();
             if now >= self.looked + LOOK_MS {
                 self.pending |= self.draw_words();
@@ -2116,7 +2145,7 @@ impl App {
         if self.machine.as_ref().is_some_and(|m| m.disk.is_some()) && self.by().is_none() {
             v.push(Pause::Files);
         }
-        v.extend([Pause::Sound, Pause::Warp, Pause::Picture, Pause::Size, Pause::Below, Pause::Reset, Pause::Restart, Pause::Leave]);
+        v.extend([Pause::Sound, Pause::Warp, Pause::Picture, Pause::Size, Pause::Below, Pause::Flashes, Pause::Reset, Pause::Restart, Pause::Leave]);
         v
     }
 
@@ -2143,6 +2172,7 @@ impl App {
                     Pause::Sound => format!("Sound: {}", self.loud.name()),
                     Pause::Picture => format!("Grays: {}", self.style_now().name()),
                     Pause::Size => format!("Picture: {}", if self.tall { "twice as tall" } else { "true shape" }),
+                    Pause::Flashes => format!("Flashing: {}", if self.flashes { "shown as it is" } else { "dampened" }),
                     Pause::Reset => "Reset, memory stays".into(),
                     Pause::Restart => "Start again from the beginning".into(),
                     Pause::Leave => "Back to the programs".into(),
@@ -2196,6 +2226,10 @@ impl App {
                 }
                 Some(Pause::Draw) => "The program's own sprites. Change one, and it goes on with yours.".into(),
                 Some(Pause::Below) => "The three voices and the eight sprites, live, where there is room for them.".into(),
+                Some(Pause::Flashes) if self.flashes => {
+                    "Now a program may flash as fast as it likes. Fast flashing can set off seizures in some people. The same row in the pause menu dampens it again.".into()
+                }
+                Some(Pause::Flashes) => "If more than a quarter of the picture swings between light and dark more than three times a second, a calm picture stays instead.".into(),
                 Some(Pause::Sound) => "The voices of the C64's sound chip. It never gets louder than this app allows.".into(),
                 Some(Pause::Warp) => "For waiting out a slow part.".into(),
                 Some(Pause::Files) => "Load another part, or turn to another program.".into(),
@@ -2245,7 +2279,7 @@ impl App {
                         if let Some(&p) = self.pause_items().get(i) {
                             let setting = matches!(
                                 p,
-                                Pause::Arrows | Pause::Feel | Pause::Autofire | Pause::Sound | Pause::Warp | Pause::Picture | Pause::Size | Pause::Below
+                                Pause::Arrows | Pause::Feel | Pause::Autofire | Pause::Sound | Pause::Warp | Pause::Picture | Pause::Size | Pause::Below | Pause::Flashes
                             );
                             if key == Key::Enter || setting {
                                 self.pause_pick(p);
@@ -2331,6 +2365,10 @@ impl App {
                 self.below = !self.below;
                 self.save_look();
                 self.apply();
+            }
+            Pause::Flashes => {
+                self.flashes = !self.flashes;
+                self.save_look();
             }
             Pause::Picture => {
                 let next = self.style_now().next();

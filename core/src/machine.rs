@@ -78,6 +78,8 @@ pub struct Machine {
     guess: Option<usize>,
     pub disk: Option<Disk>,
     pub(crate) files: Files,
+    /// Something was loaded or saved: that can't be run again.
+    pub(crate) disk_used: bool,
     pub mode: RomMode,
     /// Where the real KERNAL's LOAD and SAVE go on.
     pub(crate) original: (u16, u16),
@@ -141,6 +143,7 @@ impl Machine {
             guess: None,
             disk: None,
             files: Files::default(),
+            disk_used: false,
             mode,
             original,
             basic: Basic::default(),
@@ -295,11 +298,8 @@ impl Machine {
     /// One frame. Without `draw` everything happens except the picture, which
     /// stays as it was. False if it stopped before its end: see [`Machine::stop_at`].
     pub fn run_frame(&mut self, draw: bool) -> bool {
-        if !self.halfway {
-            self.input();
-        }
+        self.begin();
         self.bus.vic.draw = draw;
-        self.halfway = true;
         if self.run_until(vic::FRAME_CYCLES) {
             return false;
         }
@@ -320,10 +320,7 @@ impl Machine {
     /// One instruction, or what stands in for one. The rest of the picture is drawn as it goes.
     pub fn step(&mut self) {
         self.bus.vic.draw = true;
-        if !self.halfway {
-            self.input();
-            self.halfway = true;
-        }
+        self.begin();
         self.run_until(self.cpu.clock + 1);
         if self.cpu.clock >= vic::FRAME_CYCLES {
             self.end_frame();
@@ -364,6 +361,14 @@ impl Machine {
 
     /// The joystick port (0 or 1) that the program has been seen reading.
     pub fn guessed_port(&self) -> Option<usize> { self.guess }
+
+    /// A new frame, unless one has begun.
+    pub(crate) fn begin(&mut self) {
+        if !self.halfway {
+            self.input();
+            self.halfway = true;
+        }
+    }
 
     /// Keys, joystick and RESTORE for the coming frame.
     fn input(&mut self) {

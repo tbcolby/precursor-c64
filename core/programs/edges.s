@@ -1,11 +1,12 @@
 ; NO EDGES: a sea that goes on past the edges of the picture.
 ;
-; The border is told to begin just after it should have, in one cycle on each
-; of 210 lines, so it never does. All eight sprites are used five times over
-; and take 19 of the 63 cycles; what is left is filled to the cycle by a table
-; made in pictures.py. For even lines there must be no rows of letters: the
-; chip is off when it decides about them, on line 48, and on when it opens
-; the window, on line 51.
+; Where sprites are, the border is told to begin just after it should have, in one
+; cycle on each of 171 lines, so it never does. All eight sprites are used four
+; times over and take 17 of the 63 cycles; what is left is filled to the cycle by
+; a table made in pictures.py. Between the four rows there is nothing to hide, and
+; the border just has the colour of the paper. For even lines there must be no rows
+; of letters: the chip is off when it decides about them, on line 48, and on when
+; it opens the window, on line 51.
 
 zframe = $10
 zseen  = $11
@@ -17,6 +18,8 @@ zedge  = $17        ; 8: open. 9: one more, so that taking one away doesn't matt
 zrsel  = $18        ; the same for top and bottom
 ztext  = $19
 zbit   = $1b
+zpaper = $1d        ; $d018 and this is where the colour of the paper goes too:
+                    ; the border's, or nowhere if the border is to be seen
 zi     = $1c
 zg     = $20        ; the next letter
 font   = $3e00       ; to $3fff, the last byte of which fills the picture
@@ -58,6 +61,7 @@ c1: lda $d000,x
  sta zkey
  lda #8
  sta zedge
+ sta zpaper
  lda #$13
  sta zrsel
  lda #<nmi
@@ -117,6 +121,9 @@ key: lda #$7f         ; Space
  lda zedge
  eor #1
  sta zedge
+ lda zpaper
+ eor #$2f
+ sta zpaper
  lda zrsel
  eor #8
  sta zrsel

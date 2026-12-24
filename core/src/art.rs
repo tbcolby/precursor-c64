@@ -19,11 +19,25 @@ const LAST_CELL: u16 = 63990;
 const START: &[u8] = b"POKE56,48:CLR:GOSUB60001";
 /// Where the letters and the sprites go; BASIC keeps below that.
 const FONT: usize = 12288;
-/// Copies the font out of the ROM, to 12288.
-const COPY: [u8; 33] = [
-    0x78, 0xA9, 0x33, 0x85, 0x01, 0xA2, 0x00, 0xA0, 0x08, 0xBD, 0x00, 0xD0, 0x9D, 0x00, 0x30, 0xE8, 0xD0, 0xF7, 0xEE, 0x47, 0x03, 0xEE, 0x4A,
-    0x03, 0x88, 0xD0, 0xEE, 0xA9, 0x37, 0x85, 0x01, 0x58, 0x60,
+const SHAPES: usize = 14336;
+/// At 828: reads C numbers from where BASIC's DATA pointer is, so that BASIC reads on
+/// behind them, and puts them where 251 and 252 point to. In BASIC it takes a
+/// hundredth of a second and more for each.
+const LOAD: [u8; 67] = [
+    0xA0, 0x00, 0xB1, 0x41, 0xF0, 0x03, 0xA9, 0x01, 0x2C, 0xA9, 0x06, 0x18, 0x65, 0x41, 0x85, 0x41, 0x90, 0x02, 0xE6, 0x42, 0x84, 0xFE, 0xB1, 0x41,
+    0x38, 0xE9, 0x30, 0x90, 0x17, 0xAA, 0xA5, 0xFE, 0x0A, 0x0A, 0x65, 0xFE, 0x0A, 0x85, 0xFE, 0x8A, 0x65, 0xFE, 0x85, 0xFE, 0xE6, 0x41, 0xD0, 0xE6,
+    0xE6, 0x42, 0xD0, 0xE2, 0xA5, 0xFE, 0x91, 0xFB, 0xE6, 0xFB, 0xD0, 0x02, 0xE6, 0xFC, 0xC6, 0xFD, 0xD0, 0xC0, 0x60,
 ];
+/// At 900: copies the font out of the ROM to 12288. At 933: the reversed signs are the
+/// first ones turned over.
+const FONTS: [u8; 71] = [
+    0x78, 0xA9, 0x33, 0x85, 0x01, 0xA2, 0x00, 0xA0, 0x08, 0xBD, 0x00, 0xD0, 0x9D, 0x00, 0x30, 0xE8, 0xD0, 0xF7, 0xEE, 0x8F, 0x03, 0xEE, 0x92, 0x03,
+    0x88, 0xD0, 0xEE, 0xA9, 0x37, 0x85, 0x01, 0x58, 0x60, 0xA2, 0x00, 0xBD, 0x00, 0x30, 0x49, 0xFF, 0x9D, 0x00, 0x34, 0xBD, 0x00, 0x31, 0x49, 0xFF,
+    0x9D, 0x00, 0x35, 0xBD, 0x00, 0x32, 0x49, 0xFF, 0x9D, 0x00, 0x36, 0xBD, 0x00, 0x33, 0x49, 0xFF, 0x9D, 0x00, 0x37, 0xE8, 0xD0, 0xDD, 0x60,
+];
+const TURN: usize = 933;
+/// So few bytes are read sooner by BASIC than that routine is.
+const FEW: usize = 130;
 /// The codes that change the colour of what is printed.
 const INKS: [u8; 16] = [144, 5, 28, 159, 156, 30, 31, 158, 129, 149, 150, 151, 152, 153, 154, 155];
 
@@ -138,60 +152,80 @@ impl Art {
             return out;
         }
         let mut say = |n: u16, s: &str| out.push((n, crunch(s.as_bytes())));
-        let drawn = || self.sprites.iter().enumerate().filter(|s| !s.1.is_empty());
-        let (sprites, letters) = (drawn().next().is_some(), !self.letters.is_empty());
+        let blocks = self.blocks();
         say(0, core::str::from_utf8(START).unwrap_or_default());
         say(FIRST, "END");
         say(60001, "RESTORE");
-        if sprites || letters {
+        if !blocks.is_empty() {
             say(60002, "READA$:IFA$<>\"DRAWN\"THEN60002");
-        }
-        if letters {
-            say(60003, "FORI=828TO860:READA:POKEI,A:NEXT:SYS828:POKE53272,PEEK(53272)AND240OR12");
-            say(60004, "READN:IFN<0THEN60006");
-            say(60005, "FORI=0TO7:READA:POKE12288+N*8+I,A:POKE13312+N*8+I,255-A:NEXT:GOTO60004");
-        }
-        say(60006, "REM");
-        if sprites {
-            say(60007, "READN:IFN<0THEN60010");
-            say(60008, "READA:POKE53287+N,A:POKE2040+N,224+N:FORI=0TO62:READA");
-            say(60009, "POKE14336+N*64+I,A:NEXT:GOTO60007");
-            say(60010, "READA:POKE53276,A:READA:POKE53285,A:READA:POKE53286,A");
-        }
-        if sprites || letters {
-            say(60011, "RESTORE");
-        }
-        let mut n = DATA_FROM;
-        let mut data = |b: &[i16]| {
-            for part in b.chunks(16) {
-                let t: Vec<String> = part.iter().map(i16::to_string).collect();
-                say(n, &format!("DATA{}", t.join(",")));
-                n += 5;
+            // Each block is an address, how many, and the bytes. -1: call that address. 0: the end.
+            say(60020, "READA,C:IFC<0THENSYSA:GOTO60020");
+            let quick = !self.letters.is_empty() || blocks.iter().map(|b| b.1.len()).sum::<usize>() > FEW;
+            if quick {
+                say(60010, &format!("FORI=828TO{}:READA:POKEI,A:NEXT", 827 + LOAD.len()));
+                say(60021, "IFCTHENB=INT(A/256):POKE252,B:POKE251,A-B*256:POKE253,C:SYS828:GOTO60020");
+            } else {
+                say(60021, "IFCTHENFORI=ATOA+C-1:READB:POKEI,B:NEXT:GOTO60020");
             }
-        };
-        let wide = |b: &[u8]| b.iter().map(|&b| b as i16).collect::<Vec<_>>();
-        if letters {
-            data(&wide(&COPY));
-            for (code, look) in &self.letters {
-                data(&[&[*code as i16][..], &wide(look)].concat());
+            if !self.letters.is_empty() {
+                say(60030, "POKE53272,PEEK(53272)AND240OR12");
             }
-            data(&[-1]);
-        }
-        if sprites {
-            for (i, s) in drawn() {
-                data(&[i as i16, s.color as i16]);
-                data(&wide(&s.bits));
-            }
-            data(&[-1]);
-            let multi: i16 = drawn().map(|(i, s)| (s.multi as i16) << i).sum();
-            data(&[multi, self.shared[0] as i16, self.shared[1] as i16]);
-        }
-        if sprites || letters {
+            say(60040, "RESTORE");
             say(DATA_FROM - 5, "DATADRAWN");
+            let mut n = DATA_FROM;
+            let mut data = |b: &[u8], head: &[i32]| {
+                let all: Vec<String> = head.iter().copied().chain(b.iter().map(|&b| b as i32)).map(|v| v.to_string()).collect();
+                for part in all.chunks(18) {
+                    say(n, &format!("DATA{}", part.join(",")));
+                    n += 5;
+                }
+            };
+            if quick {
+                data(&LOAD, &[]);
+            }
+            for (at, bytes) in &blocks {
+                data(&[], &[*at as i32, if bytes.is_empty() { -1 } else { bytes.len() as i32 }]);
+                data(bytes, &[]);
+            }
+            data(&[], &[0, 0]);
         }
         self.screen_lines(&mut out);
         out.push((63999, crunch(b"RETURN")));
         out.sort_by_key(|l| l.0);
+        out
+    }
+
+    /// What goes where, apart from the screen. An empty one is a routine to call.
+    fn blocks(&self) -> Vec<(usize, Vec<u8>)> {
+        let mut out: Vec<(usize, Vec<u8>)> = Vec::new();
+        if !self.letters.is_empty() {
+            out.extend([(900, FONTS.to_vec()), (900, Vec::new())]);
+            let mut last = None;
+            for (code, look) in &self.letters {
+                match out.last_mut() {
+                    Some((_, b)) if last == code.checked_sub(1) && last.is_some() && b.len() < 248 => b.extend(look),
+                    _ => out.push((FONT + *code as usize * 8, look.to_vec())),
+                }
+                last = Some(*code);
+            }
+            out.push((TURN, Vec::new()));
+        }
+        let Some(end) = self.sprites.iter().rposition(|s| !s.is_empty()).map(|i| i + 1) else { return out };
+        for (i, s) in self.sprites.iter().enumerate().filter(|s| !s.1.is_empty()) {
+            let at = SHAPES + i * 64;
+            match out.last_mut() {
+                // One byte between two of them is not used.
+                Some((from, b)) if *from >= SHAPES && *from + b.len() + 1 == at && b.len() < 190 => {
+                    b.push(0);
+                    b.extend(s.bits);
+                }
+                _ => out.push((at, s.bits.to_vec())),
+            }
+        }
+        let used = &self.sprites[..end];
+        out.push((2040, (0..end as u8).map(|i| 224 + i).collect()));
+        out.push((53276, vec![used.iter().enumerate().map(|(i, s)| (s.multi as u8) << i).sum()]));
+        out.push((53285, self.shared.into_iter().chain(used.iter().map(|s| s.color)).collect()));
         out
     }
 
@@ -279,10 +313,23 @@ impl Art {
             .iter()
             .filter(|l| (DATA_FROM..SCREEN_FROM).contains(&l.0) && l.1.first() == Some(&DATA))
             .flat_map(|l| l.1[1..].split(|&c| c == b','))
-            .map(|t| core::str::from_utf8(t).ok().and_then(|t| t.trim().parse::<i16>().ok()).unwrap_or(0));
+            .map(|t| core::str::from_utf8(t).ok().and_then(|t| t.trim().parse::<i32>().ok()).unwrap_or(0));
         let mut next = move || numbers.next();
+        if has(60020) {
+            if has(60010) {
+                (0..LOAD.len()).for_each(|_| { next(); });
+            }
+            while let (Some(at), Some(n)) = (next(), next()) {
+                if n == 0 {
+                    break;
+                }
+                let bytes: Vec<u8> = (0..n).map_while(|_| next()).map(|b| b as u8).collect();
+                art.put_block(at as u16 as usize, &bytes);
+            }
+        }
+        // Before 0.8 each sprite and letter came on its own.
         if has(60003) {
-            (0..COPY.len()).for_each(|_| { next(); });
+            (0..33).for_each(|_| { next(); });
             while let Some(code @ 0..) = next() {
                 let look = [0; 8].map(|_: u8| next().unwrap_or(0) as u8);
                 art.set_letter(code as u8 & 0x7F, look, &[]);
@@ -300,6 +347,27 @@ impl Art {
         }
         art.read_screen(lines);
         art
+    }
+
+    fn put_block(&mut self, at: usize, bytes: &[u8]) {
+        match at {
+            FONT..SHAPES if at < FONT + 1024 => {
+                for (i, b) in bytes.chunks_exact(8).enumerate() {
+                    self.set_letter(((at - FONT) / 8 + i) as u8 & 0x7F, core::array::from_fn(|k| b[k]), &[]);
+                }
+            }
+            SHAPES..=14847 => {
+                for (s, b) in self.sprites.iter_mut().skip((at - SHAPES) / 64).zip(bytes.chunks(64)) {
+                    s.bits.iter_mut().zip(b).for_each(|(s, b)| *s = *b);
+                }
+            }
+            53276 => self.sprites.iter_mut().enumerate().for_each(|(i, s)| s.multi = bytes.first().is_some_and(|m| m >> i & 1 != 0)),
+            53285 => {
+                self.shared.iter_mut().zip(bytes).for_each(|(s, b)| *s = b & 15);
+                self.sprites.iter_mut().zip(bytes.iter().skip(2)).for_each(|(s, b)| s.color = b & 15);
+            }
+            _ => {}
+        }
     }
 
     fn read_screen(&mut self, lines: &[(u16, Vec<u8>)]) {

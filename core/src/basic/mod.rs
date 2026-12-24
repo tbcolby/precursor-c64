@@ -977,6 +977,7 @@ impl Machine {
             }
         }
         *self.ram(0x90) = 0;
+        self.disk_used = true;
         let r = match (device, &mut self.disk) {
             (3, _) => self.files.open_screen(number),
             (8..=11, Some(d)) => self.files.open(d, number, second, &name),
@@ -1051,6 +1052,7 @@ impl Machine {
         if name.is_empty() {
             return Err(NoName);
         }
+        self.disk_used = true;
         if !matches!(device, 1 | 8..=11) || self.disk.is_none() {
             return Err(NoDevice);
         }

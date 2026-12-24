@@ -407,7 +407,14 @@ impl Cpu {
                 }
                 0x18 => { pc += 1; c = 0 } 0x38 => { pc += 1; c = 1 } 0x78 => { pc += 1; rest |= FLAG_I }
                 0xB8 => { pc += 1; v = 0 } 0xD8 => { pc += 1; rest &= !FLAG_D } 0xF8 => { pc += 1; rest |= FLAG_D }
-                0xEA | 0x1A | 0x3A | 0x5A | 0x7A | 0xDA | 0xFA => pc += 1,
+                0xEA => {
+                    pc += 1;
+                    // They often come in rows, to fill time.
+                    while mem.byte(at + 1) == 0xEA && clk < limit && pc & 0xFFF != 0 {
+                        (at, pc, clk) = (at + 1, pc + 1, clk + 2);
+                    }
+                }
+                0x1A | 0x3A | 0x5A | 0x7A | 0xDA | 0xFA => pc += 1,
 
                 // Undocumented: NOPs that fetch operands.
                 0x80 | 0x82 | 0x89 | 0xC2 | 0xE2 | 0x04 | 0x44 | 0x64 | 0x14 | 0x34 | 0x54 | 0x74 | 0xD4 | 0xF4 => pc += 2,

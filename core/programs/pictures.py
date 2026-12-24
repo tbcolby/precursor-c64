@@ -561,13 +561,12 @@ PLACE={k:0x3480//64+i for i,k in enumerate(PIECES)}
 STRIP=0x3480//64+len(PIECES)
 # Groups: where they begin and how far they go in a frame.
 GROUPS=dict(still=(0,0),gull1=(60,1.1),gull2=(250,.8),gull3=(150,-.7),cloud1=(60,.17),cloud2=(330,.3),balloon=(300,-.12),
- ship=(120,.55),boat=(330,-.35),far=(30,.12),fish1=(20,.9),fish2=(200,.7),fish3=(330,-.8),small=(100,-.45),whale=(260,.5),
- sub=(60,-.65),turtle=(250,.4),jelly=(360,-.1),fish4=(400,.6),fish5=(140,-.95),bub=(190,.15))
+ ship=(120,.55),boat=(330,-.35),far=(30,.12),fish1=(20,.9),fish3=(330,-.8),small=(100,-.45),whale=(260,.5),
+ turtle=(60,.4),jelly=(360,-.1),bub=(190,.15))
 # The eight sprites of each row: picture, group, how far into it, colour. The first are in front.
 SCENE=[[('gull0','gull1',0,1),('gull1','gull2',0,1),('gull0','gull3',0,15),('balloon','balloon',0,10),('cloudl','cloud1',0,14),('cloudr','cloud1',48,14),('cloudl','cloud2',0,15),('cloudr','cloud2',48,15)],
  [('hulll','ship',0,9),('hullr','ship',48,9),('saill','ship',0,1),('sailr','ship',48,1),('boat','boat',0,2),('gull1','gull2',30,1),('boat','far',0,11),('sun','still',300,1)],
- [('whalel','whale',0,1),('whaler','whale',48,1),('fish0','fish1',0,7),('hsif0','fish3',0,10),('small','small',0,13),('fish1','fish2',0,3),('bubbles','bub',0,1),('jelly','jelly',0,15)],
- [('subl','sub',0,7),('subr','sub',48,7),('turtle','turtle',0,5),('fish1','fish4',0,10),('hsif1','fish5',0,13),('jelly','bub',60,4),('small','small',200,3),('bubbles','fish2',260,14)],
+ [('whalel','whale',0,1),('whaler','whale',48,1),('fish0','fish1',0,7),('hsif0','fish3',0,10),('turtle','turtle',0,5),('jelly','jelly',0,15),('small','small',0,13),('bubbles','bub',0,1)],
  [(None,None,0,c) for c in (7,10,8,4,14,3,13,1)]]
 FLAPS=[(r,n,p) for r,row in enumerate(SCENE) for n,(p,*_) in enumerate(row) if p and p[-1] in '01']
 TOP=56
@@ -583,24 +582,42 @@ def ramp(*steps):
     return o
 SEA=ramp((6,6,4),(6,4,26),(4,4,2),(4,10,20),(10,10,2),(10,7,14),(3,3,3),(3,14,22),(14,14,8),(14,6,40),(6,6,12),(6,0,30),(0,0,40))[:211]
 assert len(SEA)==211
+EACH=56 # lines from one row of sprites to the next: 42 with them, 14 without
 def edges_code():
-    """The 210 lines, 44 cycles each, and the places in them that are filled in while they run."""
+    """The 210 lines, and the places in them that are filled in while they run.
+    A line is what comes between the last cycles of two of them: 46 cycles after one in which
+    the sprites are fetched, 63 after another. Where there are sprites the border is kept from
+    beginning, by a DEC whose last cycle is the right one. Lines without any need no trick:
+    there the border has the colour of the paper."""
     def writes(r):
         o=[(f'x{r}_{n}',0,0xD000+2*n) for n in range(8)]+[(f'xm{r}',0,0xD010)]
         o+=[(f'p{r}_{n}',(PLACE[p] if p else STRIP+n),0x07F8+n) for n,(p,*_) in enumerate(SCENE[r])]
         return o+[(None,c,0xD027+n) for n,(*_,c) in enumerate(SCENE[r])]
     todo=[[] for _ in range(210)]
-    for r in range(1,5):
-        for i,x in enumerate(writes(r)): todo[42*(r-1)+33+i//4].append(x)
-        for n in range(8): todo[42*(r-1)+3+n//4].append((None,TOP-1+42*r,0xD001+2*n))
+    for r in range(1,len(SCENE)):
+        t=writes(r)+[(None,TOP-1+EACH*r,0xD001+2*n) for n in range(8)]
+        for i,x in enumerate(t): todo[EACH*(r-1)+42+i//3].append(x)
     todo[249-TOP].append(('zrsel',None,0xD011))
+    fetched=lambda i: i%EACH<42              # after line 55+i
+    tricked=lambda i: i%EACH<=42             # on line 55+i
     o=[f' lda #{SEA[0]}',' dec $d016']
     for i,t in enumerate(todo):
-        o+=[' sta $d021',' inc $d016']; left=28
+        left=46 if fetched(i) else 63; end=[' dec $d016'] if tricked(i+1) else []
+        if end: left-=6
+        if left>46: o+=idle(12); left-=12 # not before the end of the line before
+        new=i==0 or SEA[i]!=SEA[i-1]
+        # Every write costs the emulator time, so only what changes is written.
+        if new or not tricked(i+1) and tricked(i):
+            if not end or not tricked(i): o.append(' sta $d018,y'); left-=5 # the border, unless it is to be seen
+            o.append(' sta $d021'); left-=4
+        elif tricked(i): o+=idle(6); left-=6
+        if tricked(i): o.append(' stx $d016'); left-=4 # and it may begin again
         for lab,v,a in t:
             if v is None: o+=[f' lda {lab}',f' sta ${a:04x}']; left-=7
             else: o+=[f'{lab}: lda #{v}' if lab else f' lda #{v}',f' sta ${a:04x}']; left-=6
-        o+=idle(left)+[f' lda #{SEA[i+1]}',' dec $d016']
+        nxt=SEA[i+1]!=SEA[i] or tricked(i+1) and not tricked(i+2) or t
+        if nxt: o.append(f' lda #{SEA[i+1]}'); left-=2
+        o+=idle(left)+end
     first=[]
     for lab,v,a in writes(0):
         first+=[f'{lab}: lda #{v}' if lab else f' lda #{v}',f' sta ${a:04x}']
@@ -629,10 +646,10 @@ def edges():
     flaps='\n'.join(f' lda zm\n'+(' eor #1\n' if p[-1]=='1' else '')+f' clc\n adc #{PLACE[p[:-1]+"0"]}\n sta p{r}_{n}+1' for r,n,p in FLAPS)
     rolls='\n'.join(f' asl zg+{y}\n'+'\n'.join(f' rol strip+{64*s+3*(y+4)+b}' for s in range(7,-1,-1) for b in (2,1,0)) for y in range(8))
     tabs='\n'.join(f'{k}: '+by(v) for k,v in dict(gf=[0]*len(sp),gl=[a&255 for a,_ in g],gh=[a>>8 for a,_ in g],gsl=[s&255 for s in sp],gsm=[s>>8&255 for s in sp],gsh=[s>>16 for s in sp]).items())
-    words=('NO EDGES...   A COMMODORE 64 PICTURE HAS A BORDER ALL AROUND IT.   THIS ONE HAS NONE: THE BORDER IS TOLD TO BEGIN ONE CYCLE TOO LATE, '
-     'ON 210 LINES, FIFTY TIMES A SECOND...   SO THE SHIPS SAIL ON, AND THESE WORDS RUN WHERE NOTHING SHOULD BE...   PRESS SPACE TO PUT THE BORDER BACK, '
-     'AND AGAIN TO TAKE IT AWAY...   EIGHT SPRITES, USED FIVE TIMES EACH...   THE TUNE IS LOW SUN...                    ')
+    words=('NO EDGES...   A COMMODORE 64 PICTURE HAS A BORDER ALL AROUND IT.   THIS ONE HAS NONE: WHERE SOMETHING PASSES, THE BORDER IS TOLD TO BEGIN ONE CYCLE TOO LATE, '
+     'ON 171 LINES, FIFTY TIMES A SECOND.   BETWEEN THEM IT HAS THE COLOR OF THE SEA...   SO THE SHIPS SAIL ON, AND THESE WORDS RUN WHERE NOTHING SHOULD BE...   PRESS SPACE TO PUT THE BORDER BACK, '
+     'AND AGAIN TO TAKE IT AWAY...   EIGHT SPRITES, USED FOUR TIMES EACH...   THE TUNE IS LOW SUN...                    ')
     return source('edges',player=player(['sun']),region=region,first=first,groups=str(len(g)),gtabs=tabs,flaps=flaps,rolls=rolls,moves=edges_moves(),idle='\n'.join([' nop']*70),
         words=scr(words),places=by([place(s)&255 for s in range(576)]),highs=by([place(s)>>8 for s in range(576)]),
-        sprites=by(sum((tall(a) for a in PIECES.values()),[])),wait='20',trim=' bit zm',wait2='12',trim2=' nop\n nop\n nop',top=str(TOP-1))
+        sprites=by(sum((tall(a) for a in PIECES.values()),[])),wait='20',trim=' bit zm',wait2='12',trim2=' ldx zedge\n ldy zpaper',top=str(TOP-1))
 edges=edges()

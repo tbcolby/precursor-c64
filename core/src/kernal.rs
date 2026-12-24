@@ -90,6 +90,7 @@ impl Machine {
     /// LOAD and SAVE. Another device, or no disk: the real KERNAL carries on.
     fn load_or_save(&mut self, load: bool) -> bool {
         self.cpu.clock += 2000;
+        self.disk_used = true;
         let mine = self.bus.ram[0xBA] >= 8 && self.disk.is_some();
         if !mine {
             if self.mode == RomMode::Real {
@@ -365,6 +366,7 @@ impl Machine {
                 let name = self.file_name();
                 let (number, device, secondary) = (self.bus.ram[0xB8], self.bus.ram[0xBA], self.bus.ram[0xB9]);
                 *self.ram(0x90) = 0;
+                self.disk_used = true;
                 let done = match &mut self.disk {
                     Some(d) if device >= 8 => self.files.open(d, number, secondary, &name),
                     _ => Err(files::NO_DEVICE),
