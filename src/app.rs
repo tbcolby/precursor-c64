@@ -14,6 +14,7 @@ use c64_core::memory::joy;
 use c64_core::pace::Pace;
 use c64_core::pages::{self, Look, Page, Sheet, ROWS};
 use c64_core::paint::Painter;
+use c64_core::past::{self, Past, SMALL_H, SMALL_W};
 use c64_core::prg::{file_kind, FileKind, Import};
 use c64_core::programs::{self, Builtin, By, Licence, BUILTINS, GAMES, MENU, MIT};
 use c64_core::room;
@@ -53,6 +54,8 @@ enum Mode {
 enum Overlay {
     None,
     Pause,
+    /// Back in time.
+    Rewind,
     Save,
     Load,
     /// C64 keys that the Precursor doesn't have.
@@ -81,6 +84,7 @@ enum Item {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pause {
     Resume,
+    Rewind,
     Inside,
     Save,
     Load,
@@ -100,7 +104,16 @@ enum Pause {
 }
 
 const NO_ROOM: &str = "Storage may be full: delete a program.";
-const SLOTS: usize = 4;
+const SLOTS: usize = 9;
+/// Before 0.6 there were this many.
+const SLOTS_ONCE: usize = 4;
+/// The list of saved moments: three pictures to a row, each with a line under it.
+const CELL: usize = SMALL_H + 18;
+/// A moment on the tape is a tenth of a second. Winding goes one and a half times as fast.
+const ROLL_EACH_MS: u64 = 66;
+/// How long r winds, and an arrow until it repeats again.
+const ROLL_R_MS: u64 = 550;
+const ROLL_HELD_MS: u64 = 180;
 /// Under the picture: the height of a line, and how long the bar of a voice is.
 const ROW: isize = 17;
 const BAR: isize = 190;
@@ -190,7 +203,7 @@ impl Setup {
     }
 
     fn from_bytes(b: &[u8]) -> Option<Self> {
-        if b.len() != 4 + 4 * SLOTS || b[0] != 1 {
+        if ![SLOTS, SLOTS_ONCE].contains(&(b.len().saturating_sub(4) / 4)) || b.len() % 4 != 0 || b[0] != 1 {
             return None;
         }
         let stick = [None, Some(Stick::Port2), Some(Stick::Port1), Some(Stick::Keys)];
@@ -317,6 +330,19 @@ pub struct App {
     looked: u64,
     under: Vec<String>,
     hit: Option<Hit>,
+    /// What was, if there is memory for it. How it is being wound: which way, until
+    /// when, since when, and which arrow did it.
+    past: Option<Past>,
+    roll: isize,
+    roll_until: u64,
+    rolled: u64,
+    arrow: isize,
+    /// The picture on the screen isn't the one of this moment yet.
+    stale: bool,
+    /// The small pictures of the saved moments, while they are shown.
+    small: Vec<Option<Vec<u8>>>,
+    /// The moment that the next `d` deletes.
+    dropping: Option<usize>,
     /// Somebody wants the picture in colour. The page always does.
     colours: Cell<bool>,
 }
@@ -382,6 +408,14 @@ impl App {
             looked: 0,
             under: Vec::new(),
             hit: None,
+            past: None,
+            roll: 0,
+            roll_until: 0,
+            rolled: 0,
+            arrow: 0,
+            stale: false,
+            small: Vec::new(),
+            dropping: None,
             colours: Cell::new(cfg!(target_arch = "wasm32")),
         };
         // Before 0.2 there was nothing about sound in it.
@@ -424,7 +458,7 @@ impl App {
 
     /// Sound only while the program runs, at its own speed.
     fn hear(&mut self) {
-        let on = self.wants_frames() && !self.warp && self.hurry == 0 && self.loud != Loud::Off;
+        let on = self.wants_frames() && self.overlay == Overlay::None && !self.warp && self.hurry == 0 && self.loud != Loud::Off;
         {
             let mut s = self.speaker.synth();
             s.loud = self.loud;
@@ -446,7 +480,9 @@ impl App {
 
     /// Frames are pumped only while the machine runs in the foreground.
     pub fn wants_frames(&self) -> bool {
-        self.mode == Mode::Running && self.overlay == Overlay::None && self.foreground && !self.pace.held()
+        let runs = self.overlay == Overlay::None && !self.pace.held();
+        let winds = self.overlay == Overlay::Rewind && (self.roll_until > 0 || self.stale);
+        self.mode == Mode::Running && self.foreground && (runs || winds)
     }
 
     /// Reload the game list (start, basis change, after an import).
@@ -543,7 +579,8 @@ impl App {
         }
     }
 
-    /// "look" opens the insides, held. "pause", "go", and while it is held "step" (an instruction) and "frame".
+    /// "look" opens the insides, held. "pause", "go", "back" (a tenth of a second,
+    /// or one step that was taken by hand), and while it is held "step" (an instruction) and "frame".
     #[allow(dead_code)]
     pub fn poke(&mut self, what: &str) -> bool {
         if self.mode != Mode::Running {
@@ -558,6 +595,20 @@ impl App {
                 }
             }
             "look" => self.open_look(),
+            "back" => {
+                self.pace.hold();
+                if let (Some(p), 0) = (&mut self.past, m.frames % past::EVERY) {
+                    p.keep(m);
+                }
+                if !self.wind(-1) {
+                    return false;
+                }
+                if self.look.is_some() {
+                    self.draw_look(false);
+                } else if self.overlay == Overlay::None && self.paint() {
+                    self.screen.flush();
+                }
+            }
             "go" => {
                 self.pace.go(self.clock.elapsed_ms());
                 self.go_on();
@@ -565,7 +616,13 @@ impl App {
             }
             "step" | "frame" => {
                 self.pace.hold();
+                if let Some(p) = &mut self.past {
+                    p.keep(m);
+                }
                 if what == "step" { m.step() } else { m.run_frame(true); }
+                if let Some(p) = &mut self.past {
+                    p.keep(m);
+                }
                 Self::pass_on(m, &self.speaker);
                 let now = self.clock.elapsed_ms();
                 let calm = self.machine.as_ref().is_some_and(|m| self.calm.allow(m.shown(), now));
@@ -754,7 +811,12 @@ impl App {
         let m = self.machine.as_mut().ok_or_else(gone)?;
         m.load_state(state)?;
         m.frames = 0;
+        if let Some(p) = &mut self.past {
+            p.clear();
+        }
         self.played = u32::from_le_bytes([seconds[0], seconds[1], seconds[2], seconds[3]]);
+        // The place may be from before the best score was reached.
+        self.restore_best();
         Ok(())
     }
 
@@ -826,6 +888,11 @@ impl App {
         self.machine = None;
         self.file = None;
         self.close_look();
+        match &mut self.past {
+            Some(p) => p.clear(),
+            None if self.roomy => self.past = Past::new(),
+            None => {}
+        }
         self.running = item;
         self.warp = false;
         self.hurry = 0;
@@ -1007,7 +1074,7 @@ impl App {
         let done = self.games.delete(&name);
         if done.is_ok() {
             let shelf = self.kept();
-            for k in ["_setup", "_disk"].into_iter().map(String::from).chain((0..SLOTS).map(|n| format!("_state{n}"))) {
+            for k in ["_setup", "_disk"].into_iter().map(String::from).chain((0..SLOTS).flat_map(|n| [format!("_state{n}"), format!("_pic{n}")])) {
                 vault::delete(&shelf, &format!("{k}.{tag}"));
             }
         }
@@ -1138,6 +1205,10 @@ impl App {
     /// Run as much C64 time as has passed, and show the last picture of it.
     pub fn on_frame(&mut self) {
         let from = self.clock.elapsed_ms();
+        if self.overlay == Overlay::Rewind {
+            self.roll_on(from);
+            return;
+        }
         let mut now = from;
         while self.wants_frames() {
             self.round(now);
@@ -1198,6 +1269,9 @@ impl App {
                 draw &= !late || i == frames || now >= self.shown + LONGEST_WAIT_MS;
                 let whole = m.run_frame(draw && (i == frames || late));
                 Self::pass_on(m, &self.speaker);
+                if let Some(p) = self.past.as_mut().filter(|_| whole) {
+                    p.follow(m);
+                }
                 if !whole {
                     self.hit = m.take_hit();
                     self.open_look();
@@ -1266,6 +1340,324 @@ impl App {
         }
     }
 
+    // ---- back in time ------------------------------------------------------------
+
+    /// So many moments back or forth. False if there are none.
+    fn wind(&mut self, moments: isize) -> bool {
+        let (Some(p), Some(m)) = (&mut self.past, &mut self.machine) else { return false };
+        if !p.wind(m, moments) {
+            return false;
+        }
+        // The best score is never given back.
+        self.restore_best();
+        let Some(m) = &self.machine else { return false };
+        self.speaker.synth().begin(&m.bus.sid.regs);
+        self.told = m.trouble();
+        true
+    }
+
+    fn restore_best(&mut self) {
+        if let (Item::Builtin(i), Some(b), Some(m)) = (self.running, &self.best, &mut self.machine) {
+            if let Some(best) = BUILTINS[i].best {
+                m.bus.ram[best.at as usize..][..b.len()].copy_from_slice(b);
+            }
+        }
+    }
+
+    fn open_rewind(&mut self) {
+        if let (Some(p), Some(m)) = (&mut self.past, &mut self.machine) {
+            p.keep(m);
+        }
+        self.overlay = Overlay::Rewind;
+        (self.roll_until, self.stale) = (0, false);
+        self.roll(-1, ROLL_R_MS);
+        self.draw_rewind(true);
+    }
+
+    /// Wind this way for a while.
+    fn roll(&mut self, way: isize, ms: u64) {
+        let now = self.clock.elapsed_ms();
+        if self.roll_until == 0 || self.roll != way {
+            self.rolled = now;
+        }
+        (self.roll, self.roll_until) = (way, now + ms);
+    }
+
+    /// While it winds, or the picture is late.
+    fn roll_on(&mut self, now: u64) {
+        if self.roll_until > 0 && self.roll != 0 {
+            let n = (now.saturating_sub(self.rolled) / ROLL_EACH_MS).min(10);
+            if n > 0 {
+                self.rolled = now;
+                let more = self.wind(self.roll * n as isize);
+                self.stale |= more;
+                if !more {
+                    self.roll_until = 0;
+                }
+            }
+        }
+        if now >= self.roll_until {
+            self.roll_until = 0;
+        }
+        if self.stale && now >= self.shown + PICTURE_MS {
+            self.draw_rewind(false);
+        }
+    }
+
+    fn key_rewind(&mut self, key: Key) {
+        if let Key::Left | Key::Right = key {
+            let way = if key == Key::Left { -1 } else { 1 };
+            if self.roll_until > 0 && self.arrow == way {
+                self.roll(way, ROLL_HELD_MS); // it is held
+                return;
+            }
+            self.arrow = way;
+            self.wind(way);
+            self.roll(0, ROLL_HELD_MS);
+            self.draw_rewind(false);
+            return;
+        }
+        (self.arrow, self.roll_until) = (0, 0);
+        match key {
+            Key::Char('r') => self.roll(-1, ROLL_R_MS),
+            Key::Up | Key::Down => {
+                self.wind(if key == Key::Up { -5 } else { 5 } * past::SECOND);
+                self.draw_rewind(false);
+            }
+            Key::Char('p' | 'i') => {
+                self.overlay = Overlay::None;
+                self.look.get_or_insert_with(Look::new);
+                self.open_look();
+            }
+            Key::Enter | Key::Char(' ') => self.play_on(),
+            k if k.is_back() => {
+                self.wind(isize::MAX);
+                self.play_on();
+            }
+            _ => {}
+        }
+    }
+
+    fn play_on(&mut self) {
+        self.stale = false;
+        self.over_shown = false;
+        self.close_look();
+        self.pace.go(self.clock.elapsed_ms());
+        self.go_on();
+        self.draw_running();
+    }
+
+    fn draw_rewind(&mut self, full: bool) {
+        let Some(m) = self.machine.as_ref() else { return };
+        let now = self.clock.elapsed_ms();
+        let size = self.screen.size();
+        let full = full || self.wide != self.is_wide();
+        self.stale = !self.calm.allow(m.shown(), now) && !full;
+        if full {
+            self.wide = self.is_wide();
+            self.on_screen = None;
+            self.screen.clear();
+            self.painter.wiped(true);
+        }
+        if !self.stale {
+            self.paint();
+        }
+        let y = self.picture_height() + 8;
+        let bold = self.screen.line_height(GlyphStyle::Bold);
+        self.screen.fill(Point::new(0, y - 2), Point::new(size.x - 1, y + bold + 24), PixelColor::Light);
+        let (text, here, all) = match &self.past {
+            None => ("There isn't enough memory to go back".to_string(), 0, 0),
+            Some(p) => {
+                let (here, all) = p.times();
+                let ago = all - here;
+                let time = format!("{}.{} seconds ago", ago / 100, ago / 10 % 10);
+                let text = match (ago, p.moments().0) {
+                    (0, 0) => "Nothing to go back to yet".into(),
+                    (0, _) => "Now".into(),
+                    (_, 0) => format!("{time}, the oldest there is"),
+                    (..10, _) => "A moment ago".into(),
+                    _ => time,
+                };
+                (text, here, all)
+            }
+        };
+        self.screen.text_in(Point::new(8, y), Point::new(size.x - 1, y + bold), GlyphStyle::Bold, &text);
+        let (y, w) = (y + bold + 6, size.x - 16);
+        self.screen.frame(Point::new(8, y), Point::new(7 + w, y + 12), 1);
+        let at = 8 + if all == 0 { w - 8 } else { here as isize * (w - 8) / all as isize };
+        self.screen.fill(Point::new(10, y + 5), Point::new(at + 2, y + 7), PixelColor::Dark);
+        self.screen.fill(Point::new(at + 1, y - 2), Point::new(at + 6, y + 14), PixelColor::Dark);
+        if full {
+            let bottom = self.screen.footer("⏎ play from here · Backspace back to now");
+            let text = "Hold ← and it runs backwards, hold → and it runs on. A tap goes a tenth of a second, ↑ and ↓ go five \
+                        seconds. p looks inside at this moment.\n\nWhen you play on, what came after it is forgotten. The best \
+                        score and what is on the disk stay as they are.";
+            self.screen.para(y + 24, bottom, GlyphStyle::Small, text);
+            self.flush_page();
+        } else {
+            self.screen.flush();
+        }
+        self.shown = self.clock.elapsed_ms();
+    }
+
+    // ---- saved moments -------------------------------------------------------------
+
+    fn open_moments(&mut self, save: bool) {
+        self.overlay = if save { Overlay::Save } else { Overlay::Load };
+        self.dropping = None;
+        self.status.clear();
+        let tag = self.tag(self.running);
+        self.small = (0..SLOTS)
+            .map(|n| (self.setup.slots[n] > 0).then(|| self.kept().read(&format!("_pic{n}.{tag}"))).flatten().filter(|p| p.len() == past::SMALL))
+            .collect();
+        // To save, the first empty place; to load, the first that is used.
+        let slots = &self.setup.slots;
+        self.over = ListState { selected: slots.iter().position(|&s| (s == 0) == save).unwrap_or(0), top: 0 };
+    }
+
+    fn key_moments(&mut self, key: Key) {
+        let at = self.over.selected;
+        let sure = self.dropping.take();
+        self.status.clear();
+        match key {
+            Key::Left | Key::Right | Key::Up | Key::Down => {
+                let by = match key {
+                    Key::Left => SLOTS - 1,
+                    Key::Right => 1,
+                    Key::Up => SLOTS - 3,
+                    _ => 3,
+                };
+                self.over.selected = (at + by) % SLOTS;
+            }
+            Key::Char(c @ '1'..='9') => {
+                self.over.selected = c as usize - '1' as usize;
+                return self.pick_moment();
+            }
+            Key::Enter => return self.pick_moment(),
+            Key::Char('d') if self.setup.slots[at] > 0 => {
+                if sure == Some(at) {
+                    let tag = self.tag(self.running);
+                    vault::delete(&self.kept(), &format!("_state{at}.{tag}"));
+                    self.kept().delete(&format!("_pic{at}.{tag}"));
+                    self.setup.slots[at] = 0;
+                    self.small[at] = None;
+                    self.save_setup();
+                    self.status = format!("Moment {} is deleted.", at + 1);
+                } else {
+                    self.dropping = Some(at);
+                    self.status = "Press d again to delete it. Any other key keeps it.".into();
+                }
+            }
+            Key::F(4) => {
+                self.small.clear();
+                self.pace.go(self.clock.elapsed_ms());
+                self.go_on();
+                self.draw_running();
+                return;
+            }
+            k if k.is_back() => {
+                self.small.clear();
+                self.overlay = Overlay::Pause;
+                self.over = ListState::default();
+                self.draw_overlay();
+                return;
+            }
+            _ => {}
+        }
+        self.draw_moments(false);
+    }
+
+    fn pick_moment(&mut self) {
+        let i = self.over.selected;
+        if self.overlay == Overlay::Save {
+            let picture = self.machine.as_ref().map(|m| past::small(m.framebuffer())).unwrap_or_default();
+            self.status = if self.save_state(Some(i)) {
+                // Without its picture a moment is as good.
+                self.kept().write(&format!("_pic{i}.{}", self.tag(self.running)), &picture);
+                format!("Saved as moment {}.", i + 1)
+            } else {
+                format!("Not saved. What was there before is still there. {NO_ROOM}")
+            };
+            self.small.clear();
+            self.overlay = Overlay::Pause;
+            self.over = ListState::default();
+            self.draw_overlay();
+        } else if self.setup.slots[i] == 0 {
+            self.status = "Nothing is saved there.".into();
+            self.draw_moments(false);
+        } else {
+            match self.load_state(Some(i)) {
+                Ok(()) => {
+                    if let Some(m) = &self.machine {
+                        self.speaker.synth().begin(&m.bus.sid.regs);
+                    }
+                    self.small.clear();
+                    self.apply();
+                    self.play_on();
+                }
+                Err(e) => {
+                    self.status = e;
+                    self.draw_moments(false);
+                }
+            }
+        }
+    }
+
+    /// Nine places with their pictures.
+    fn draw_moments(&mut self, full: bool) {
+        let size = self.screen.size();
+        let save = self.overlay == Overlay::Save;
+        let mut top = 2 + self.screen.line_height(GlyphStyle::Bold) + 6;
+        if full {
+            self.on_screen = None;
+            self.screen.clear();
+            top = self.screen.header(if save { "Save this moment" } else { "Go to a moment" });
+            self.screen.footer(if save { "arrows or 1 to 9 · ⏎ save · d delete · Backspace" } else { "arrows or 1 to 9 · ⏎ go · d delete · Backspace" });
+            self.painter.wiped(true);
+        }
+        let mut sheet = Sheet::new();
+        for n in 0..SLOTS {
+            let (x, y) = (n % 3 * SMALL_W, n / 3 * CELL);
+            match self.small.get(n) {
+                Some(Some(p)) => {
+                    for (r, row) in p.chunks(SMALL_W / 8).enumerate() {
+                        sheet.bits[(y + r) * WIDTH / 8 + x / 8..][..row.len()].copy_from_slice(row);
+                    }
+                }
+                _ => sheet.frame(x + 4, y + 4, SMALL_W - 8, SMALL_H - 8, true),
+            }
+            if n == self.over.selected {
+                // Black, white, black: it shows on anything.
+                for (d, dark) in [(0, true), (1, true), (2, false), (3, true)] {
+                    sheet.frame(x + d, y + d, SMALL_W - 2 * d, SMALL_H - 2 * d, dark);
+                }
+            }
+        }
+        put(&self.screen, &mut self.painter, &sheet.bits, top, 1);
+        let lh = self.screen.line_height(GlyphStyle::Small);
+        for (n, &s) in self.setup.slots.iter().enumerate() {
+            let (x, y) = ((n % 3 * SMALL_W) as isize, top + (n / 3 * CELL + SMALL_H) as isize + 1);
+            let text = match s {
+                0 => format!("{} empty", n + 1),
+                s if s <= 60 => format!("{} at {} s", n + 1, s - 1),
+                s => format!("{} at {} min", n + 1, (s - 1) / 60),
+            };
+            self.screen.fill(Point::new(x, y), Point::new(x + SMALL_W as isize - 1, y + 14), PixelColor::Light);
+            self.screen.text_in(Point::new(x + 4, y), Point::new(x + SMALL_W as isize - 1, y + 15), GlyphStyle::Small, &text);
+        }
+        let y = top + 3 * CELL as isize + 6;
+        self.screen.fill(Point::new(0, y), Point::new(size.x - 1, y + 5 * lh), PixelColor::Light);
+        let text = match (self.status.as_str(), self.setup.slots[self.over.selected]) {
+            ("", 0) if !save => "Nothing is saved there yet.",
+            ("", 0) => "An empty place.",
+            ("", _) if save => "Saving here replaces what is there.",
+            ("", _) => "It goes on from there. What you play now is lost, unless you save it first.",
+            (s, _) => s,
+        };
+        self.screen.para(y, y + 5 * lh, GlyphStyle::Small, text);
+        if full { self.flush_page() } else { self.screen.flush() }
+    }
+
     // ---- looking inside ----------------------------------------------------------
 
     /// Stop the program and show what is inside. If it is stopped inside already,
@@ -1317,11 +1709,23 @@ impl App {
             }
             Key::Up => look.go(m, 0, -1),
             Key::Down => look.go(m, 0, 1),
+            Key::Left | Key::Right if page == Page::Code => {
+                look.ran();
+                self.hit = None;
+                self.wind(if key == Key::Left { -1 } else { 1 });
+            }
             Key::Left => look.go(m, -1, 0),
             Key::Right => look.go(m, 1, 0),
+            Key::Char('r') => {
+                self.open_rewind();
+                return;
+            }
             Key::Enter | Key::Char('n') => {
                 self.hit = None;
                 look.ran();
+                if let Some(p) = &mut self.past {
+                    p.keep(m);
+                }
                 match key {
                     Key::Enter if page == Page::Basic => {
                         m.next_basic_line(100);
@@ -1333,6 +1737,9 @@ impl App {
                 }
                 self.hit = m.take_hit();
                 Self::pass_on(m, &self.speaker);
+                if let Some(p) = &mut self.past {
+                    p.keep(m);
+                }
                 self.keep_best();
                 self.keep_disk();
             }
@@ -1505,7 +1912,7 @@ impl App {
         v.truncate(10);
         let hint = match look.page {
             _ if !held => "F4 stops it · the keys are the program's",
-            Page::Code => "⏎ step · n picture · space go · b stop here · i page",
+            Page::Code => "⏎ step, ← undo · n picture · space go · b stop · r rewind",
             Page::Basic => "⏎ next line · space go · ↑↓ mark · b stop · i page",
             Page::Memory => "arrows · s screen · c code · ⏎ step · n picture · space go",
             Page::Stops => "↑↓ mark · d take away · space go · Backspace leave",
@@ -1562,7 +1969,7 @@ impl App {
     // ---- pause menu ------------------------------------------------------------
 
     fn pause_items(&self) -> Vec<Pause> {
-        let mut v = vec![Pause::Resume, Pause::Inside, Pause::Save, Pause::Load, Pause::Arrows];
+        let mut v = vec![Pause::Resume, Pause::Rewind, Pause::Inside, Pause::Save, Pause::Load, Pause::Arrows];
         if self.stick != Stick::Keys {
             v.extend([Pause::Feel, Pause::Autofire]);
         }
@@ -1576,21 +1983,16 @@ impl App {
 
     fn overlay_labels(&self) -> Vec<String> {
         let on = |b| if b { "on" } else { "off" };
-        let slot = |(i, &s): (usize, &u32)| match s {
-            0 => format!("{}: empty", i + 1),
-            s if s <= 60 => format!("{}: {} seconds in", i + 1, s - 1),
-            s if s <= 120 => format!("{}: a minute in", i + 1),
-            s => format!("{}: {} minutes in", i + 1, (s - 1) / 60),
-        };
         match self.overlay {
             Overlay::Pause => self
                 .pause_items()
                 .into_iter()
                 .map(|p| match p {
                     Pause::Resume => "Go on".into(),
+                    Pause::Rewind => "Rewind (r)".into(),
                     Pause::Inside => "Look inside (i)".into(),
-                    Pause::Save => "Save here".into(),
-                    Pause::Load => "Load a saved place".into(),
+                    Pause::Save => "Save this moment (s)".into(),
+                    Pause::Load => "Go to a saved moment (l)".into(),
                     Pause::Arrows => format!("Arrows: {}", self.stick.name()),
                     Pause::Feel => format!("Stick feel: {}", self.setup.feel.name()),
                     Pause::Autofire => format!("Autofire: {}", on(self.setup.autofire)),
@@ -1606,7 +2008,7 @@ impl App {
                     Pause::Leave => "Back to the programs".into(),
                 })
                 .collect(),
-            Overlay::Save | Overlay::Load => self.setup.slots.iter().enumerate().map(slot).collect(),
+            Overlay::Save | Overlay::Load | Overlay::Rewind => Vec::new(),
             Overlay::Keys => (1..=8)
                 .map(|n| format!("F{n}"))
                 .chain(EXTRA_KEYS.iter().map(|k| k.0.to_string()))
@@ -1647,6 +2049,7 @@ impl App {
                     Style::Dots => "Greys are dots. The finest picture, but slow when much of it moves.",
                 }
                 .into(),
+                Some(Pause::Rewind) => "Go back in time, up to a minute, and play on from there.".into(),
                 Some(Pause::Inside) => "Stop the program and see what the chips do, line by line and byte by byte. It can run on while you look.".into(),
                 Some(Pause::Below) => "The three voices and the eight sprites, live, where there is room for them.".into(),
                 Some(Pause::Sound) => "The voices of the C64's sound chip. It never gets louder than this app allows.".into(),
@@ -1678,7 +2081,14 @@ impl App {
         let n = self.overlay_labels().len();
         match key {
             Key::Up | Key::Down => self.over.step(if key == Key::Up { -1 } else { 1 }, n, self.visible_rows),
-            Key::Char('i') if self.overlay == Overlay::Pause => self.pause_pick(Pause::Inside),
+            Key::Char(c @ ('i' | 'r' | 's' | 'l')) if self.overlay == Overlay::Pause => {
+                self.pause_pick(match c {
+                    'i' => Pause::Inside,
+                    'r' => Pause::Rewind,
+                    's' => Pause::Save,
+                    _ => Pause::Load,
+                })
+            }
             Key::F(4) if self.mode == Mode::Running => self.go_on(),
             k if k.is_back() => self.close_overlay(),
             // Left and right change a setting as Enter does.
@@ -1698,27 +2108,6 @@ impl App {
                         }
                     }
                     _ if key != Key::Enter => {}
-                    Overlay::Save => {
-                        self.status = if self.save_state(Some(i)) {
-                            format!("Saved in place {}.", i + 1)
-                        } else {
-                            format!("Not saved. What was there before is still there. {NO_ROOM}")
-                        };
-                        self.overlay = Overlay::Pause;
-                        self.over = ListState::default();
-                    }
-                    Overlay::Load if self.setup.slots[i] == 0 => self.status = "Nothing is saved there.".into(),
-                    Overlay::Load => match self.load_state(Some(i)) {
-                        Ok(()) => {
-                            self.over_shown = false;
-                            if let Some(m) = &self.machine {
-                                self.speaker.synth().begin(&m.bus.sid.regs);
-                            }
-                            self.apply();
-                            self.go_on();
-                        }
-                        Err(e) => self.status = e,
-                    },
                     Overlay::Keys => self.press_extra(i),
                     Overlay::Files => {
                         let files = self.files();
@@ -1727,7 +2116,7 @@ impl App {
                             None => self.launch("BASIC", &[]),
                         }
                     }
-                    Overlay::None => {}
+                    _ => {}
                 }
             }
             _ => {}
@@ -1764,8 +2153,11 @@ impl App {
                 self.go_on();
                 self.open_look();
             }
-            Pause::Save => open(Overlay::Save),
-            Pause::Load => open(Overlay::Load),
+            Pause::Rewind => {
+                self.open_rewind();
+                return;
+            }
+            Pause::Save | Pause::Load => self.open_moments(p == Pause::Save),
             Pause::Key => open(Overlay::Keys),
             Pause::Files => open(Overlay::Files),
             Pause::Arrows => {
@@ -1895,6 +2287,8 @@ impl App {
 
     fn key(&mut self, key: Key) -> Action {
         match self.mode {
+            _ if self.overlay == Overlay::Rewind => self.key_rewind(key),
+            _ if matches!(self.overlay, Overlay::Save | Overlay::Load) => self.key_moments(key),
             _ if self.overlay != Overlay::None => {
                 self.key_overlay(key);
                 self.draw_after_key();
@@ -2026,10 +2420,13 @@ impl App {
     }
 
     fn draw_overlay(&mut self) {
+        match self.overlay {
+            Overlay::Rewind => return self.draw_rewind(true),
+            Overlay::Save | Overlay::Load => return self.draw_moments(true),
+            _ => {}
+        }
         let name = self.name(self.running).unwrap_or("Commodore 64").to_string();
         let (title, hint) = match self.overlay {
-            Overlay::Save => ("Save where?".to_string(), "⏎ save · Backspace back"),
-            Overlay::Load => ("Go on from where?".to_string(), "⏎ load · Backspace back"),
             Overlay::Keys => ("Press a C64 key".to_string(), "⏎ press · Backspace back"),
             Overlay::Files => (name, "⏎ load and run · Backspace back"),
             _ => (name, "⏎ pick · F4 goes on"),
@@ -2082,7 +2479,7 @@ impl App {
     }
 
     /// Is the picture twice as tall? Not beside a listing.
-    fn stretched(&self) -> bool { self.tall && self.look.is_none() }
+    fn stretched(&self) -> bool { self.tall && self.look.is_none() && self.overlay != Overlay::Rewind }
 
     /// There is no room for more lines when they are twice as tall.
     fn is_wide(&self) -> bool { !self.stretched() && self.machine.as_ref().is_some_and(|m| m.wide()) }
@@ -2272,28 +2669,33 @@ impl App {
     fn paint(&mut self) -> bool {
         let Some(m) = self.machine.as_ref() else { return false };
         let zoom = if self.stretched() { 2 } else { 1 };
-        let sheet = self.sheet.as_ref().filter(|_| self.look.as_ref().is_some_and(|l| l.page.is_sheet()));
+        let sheet = self.sheet.as_ref().filter(|_| self.overlay == Overlay::None && self.look.as_ref().is_some_and(|l| l.page.is_sheet()));
         let bits = match sheet {
             Some(s) => &s.bits,
             None if self.wide => m.whole(),
             None => m.framebuffer(),
         };
-        let strokes = self.painter.paint(bits);
-        if strokes.is_empty() {
-            return false;
-        }
-        let left = (self.screen.size().x - WIDTH as isize) / 2;
-        for (rects, light) in [(strokes.under, strokes.under_light), (strokes.over, !strokes.under_light)] {
-            let points = rects.iter().map(|r| {
-                (
-                    Point::new(left + r.x0 as isize, r.y0 as isize * zoom),
-                    Point::new(left + r.x1 as isize - 1, r.y1 as isize * zoom - 1),
-                )
-            });
-            if !rects.is_empty() {
-                self.screen.fill_rects(points, if light { PixelColor::Light } else { PixelColor::Dark });
-            }
-        }
-        true
+        put(&self.screen, &mut self.painter, bits, 0, zoom)
     }
+}
+
+/// Paint what is different from what is on the screen, `top` below its upper end.
+fn put(screen: &Screen, painter: &mut Painter, bits: &[u8], top: isize, zoom: isize) -> bool {
+    let strokes = painter.paint(bits);
+    if strokes.is_empty() {
+        return false;
+    }
+    let left = (screen.size().x - WIDTH as isize) / 2;
+    for (rects, light) in [(strokes.under, strokes.under_light), (strokes.over, !strokes.under_light)] {
+        let points = rects.iter().map(|r| {
+            (
+                Point::new(left + r.x0 as isize, top + r.y0 as isize * zoom),
+                Point::new(left + r.x1 as isize - 1, top + r.y1 as isize * zoom - 1),
+            )
+        });
+        if !rects.is_empty() {
+            screen.fill_rects(points, if light { PixelColor::Light } else { PixelColor::Dark });
+        }
+    }
+    true
 }

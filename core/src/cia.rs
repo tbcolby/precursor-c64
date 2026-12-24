@@ -324,6 +324,15 @@ impl Cia {
         self.plan();
     }
 
+    /// For [`crate::past`]: also what the clock shows while it is being read.
+    pub(crate) fn exact(&mut self, s: &mut crate::state::State) {
+        let mut latch = self.tod_latch.map_or([0; 5], |[a, b, c, d]| [1, a, b, c, d]);
+        s.bytes(&mut latch);
+        self.state(s);
+        let [on, time @ ..] = latch;
+        self.tod_latch = (on != 0).then_some(time);
+    }
+
     pub(crate) fn state(&mut self, s: &mut crate::state::State) {
         for t in [&mut self.a, &mut self.b] {
             s.u16(&mut t.count);

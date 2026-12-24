@@ -13,6 +13,12 @@ pub struct State<'a> {
 impl<'a> State<'a> {
     pub fn writer() -> Self { State { out: Vec::new(), input: None, short: false } }
 
+    /// Write into a buffer that was used before.
+    pub fn over(mut buffer: Vec<u8>) -> Self {
+        buffer.clear();
+        State { out: buffer, input: None, short: false }
+    }
+
     pub fn reader(input: &'a [u8]) -> Self { State { out: Vec::new(), input: Some(input), short: false } }
 
     pub fn finish(self) -> Vec<u8> { self.out }

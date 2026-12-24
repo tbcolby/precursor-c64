@@ -254,6 +254,22 @@ impl Sid {
         }
     }
 
+    /// For [`crate::past`]: all of it.
+    pub(crate) fn exact(&mut self, s: &mut crate::state::State) {
+        s.bytes(&mut self.regs);
+        s.u32(&mut self.acc);
+        s.u32(&mut self.noise);
+        s.i32(&mut self.last);
+        for e in [&mut self.env].into_iter().chain(&mut self.others) {
+            s.u8(&mut e.level);
+            let mut p = e.phase as u8;
+            s.u8(&mut p);
+            e.phase = [Phase::Attack, Phase::Decay, Phase::Release][p as usize % 3];
+            s.i32(&mut e.cycles);
+            s.u8(&mut e.div);
+        }
+    }
+
     pub(crate) fn state(&mut self, s: &mut crate::state::State) {
         s.bytes(&mut self.regs);
         s.u32(&mut self.acc);

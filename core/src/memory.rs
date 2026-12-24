@@ -372,6 +372,25 @@ impl C64Memory {
     /// When [`C64Memory::events`] is needed next.
     pub fn due(&self) -> i32 { self.due.min(self.vic.hold.0) }
 
+    /// For [`crate::past`]: all of it.
+    pub(crate) fn exact(&mut self, s: &mut State) {
+        let (mut ddr, mut port) = (self.ddr, self.port);
+        s.u8(&mut ddr);
+        s.u8(&mut port);
+        s.bytes(&mut self.ram[..0x1_0000]);
+        self.set_port(ddr, port);
+        self.vic.exact(s);
+        self.cia1.exact(s);
+        self.cia2.exact(s);
+        self.sid.exact(s);
+        for b in [&mut self.nmi_line, &mut self.nmi, &mut self.restore] {
+            s.bool(b);
+        }
+        s.i32(&mut self.irq_from);
+        self.vic.bank = (!self.cia2.out_a() as usize & 3) << 14;
+        self.plan();
+    }
+
     pub(crate) fn state(&mut self, s: &mut State) {
         let (mut ddr, mut port) = (self.ddr, self.port);
         s.u8(&mut ddr);

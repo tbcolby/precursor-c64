@@ -554,6 +554,22 @@ impl Machine {
         self.bus.plan();
     }
 
+    /// It has stopped in the middle of a picture.
+    pub(crate) fn is_halfway(&self) -> bool { self.halfway }
+
+    /// For [`crate::past`]: what isn't in the processor or on the bus.
+    pub(crate) fn exact_rest(&mut self, s: &mut State) {
+        s.u8(&mut self.restore_frames);
+        s.bool(&mut self.wide);
+        s.u32(&mut self.opened);
+        s.bool(&mut self.halfway);
+        let (mut lo, mut hi) = (self.frames as u32, (self.frames >> 32) as u32);
+        s.u32(&mut lo);
+        s.u32(&mut hi);
+        self.frames = lo as u64 | (hi as u64) << 32;
+        self.basic.exact(s);
+    }
+
     /// Everything needed to go on from here, compressed. ROMs and the disk
     /// aren't in it.
     pub fn save_state(&mut self) -> Vec<u8> {

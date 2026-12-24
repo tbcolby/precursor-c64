@@ -1,5 +1,16 @@
 # Changes
 
+## 0.6.0: Rewind
+
+- **Go back in time.** F4, then r. Hold the left arrow and the program runs backwards, picture by picture, up to about a minute. Enter plays on from there, as if what came after had never been. Backspace goes back to now.
+- **It is exact.** The whole machine is kept ten times a second, down to the cycle. Played on without a key, a program does precisely what it did the first time. The tests check that for every picture.
+- **Undo a single step.** On the code page of Look inside, Left takes back the last instruction or picture, and Right does it again.
+- **Saved moments with pictures.** Nine for each program instead of four, each with a small picture and its time. 1 to 9 pick one, d deletes one. In the pause menu, s saves and l goes to one.
+- Best scores stay when you go back, and what a program wrote to its disk stays there.
+- Fixed: going to a moment from before your best score could store the older, lower one over it.
+- **What it costs:** about 4% of the processor and 0.6 MB of memory while a program runs. On an emulated Precursor No edges shows 6.6 pictures a second instead of 8, Swarm 18 instead of 19, Rooftops 16 instead of 17. The sound still has no gaps.
+- Places saved with 0.1.0 to 0.5.0 open. They have no picture until you save there again.
+
 ## 0.5.0: Look inside
 
 - **Stop a program and see what the chips do.** F4, then i. Seven pages, 1 to 7, and all of them can stay open while the program runs on.

@@ -79,7 +79,7 @@ While a program runs:
 
 | Key | Does |
 |---|---|
-| F4 | Pauses and opens the menu: look inside (i), save, load, joystick, other C64 keys, speed, picture, resets, back to the programs |
+| F4 | Pauses and opens the menu: rewind (r), look inside (i), save this moment (s), go to a saved one (l), joystick, other C64 keys, speed, picture, resets, back to the programs |
 | F3 | Changes what the arrows and Space are: joystick 2, joystick 1, or the C64's own keys |
 | Arrows, Space | The joystick and its fire button, or cursor keys and space |
 | F1, F2 | The C64's F1 and F3. The menu has all eight |
@@ -110,9 +110,17 @@ F4, then i, stops the program and shows what is inside. 1 to 7 turn the pages, i
 | 6 BASIC | The program, the variables and what they hold, and the C64's screen at the cursor | BASIC gets to that line |
 | 7 stops | What it stops at, up to eight things. d takes one away | |
 
-While it is stopped, Enter does one instruction (on the BASIC page one line of BASIC) and n runs to the end of the picture. Stops stay when you leave the pages, and bring them back when something happens. A program with stops set is run one instruction at a time, which is slower: heavy ones may not reach full speed on a Precursor.
+While it is stopped, Enter does one instruction (on the BASIC page one line of BASIC) and n runs to the end of the picture. On the code page Left undoes that. Stops stay when you leave the pages, and bring them back when something happens. A program with stops set is run one instruction at a time, which is slower: heavy ones may not reach full speed on a Precursor.
 
 With your own ROMs, the BASIC page works on the same places in memory. That is untested, for want of a ROM.
+
+## Going back
+
+F4, then r, goes back in time while you hold the left arrow, and forward with the right one. A tap is a tenth of a second, Up and Down are five seconds, r goes further back. Enter or Space plays on from there, i looks inside at that moment, Backspace returns to now.
+
+The past takes 448 KB of memory and holds only what changed. That is about a minute for most programs, less for those that change much (Plasma: a quarter of a minute). Starting a program or going to a saved moment begins a new past. If there isn't enough memory, the screen says so and everything else works.
+
+Best scores and what is on the disk stay as they are. On the code page of Look inside, Left and Right take back single steps and do them again.
 
 ## What works
 
@@ -122,7 +130,7 @@ With your own ROMs, the BASIC page works on the same places in memory. That is u
 - **Timers and ports (both CIAs):** timers once, repeating and chained, time of day clock with alarm, keyboard, both joysticks, NMI from the second chip and RESTORE.
 - **Sound chip (SID):** three voices with triangle, saw, pulse and noise, mixed waves (worked out, not measured from a chip), ring modulation, sync, envelopes with the chip's own curve, and the filter: low, band and high pass with resonance. 8000 samples a second, one channel, from a model that runs four times as fast. Oscillator 3 and envelope 3 can be read. Paddles and the external input can't.
 - **Files:** `.prg`, `.p00`, `.t64` and `.d64` (35 or 40 tracks), with a list to pick from. LOAD and SAVE of a program through the KERNAL work with device 8, including `"*"`, patterns and `"$"`. What a program saves is kept beside the disk image, never in it.
-- **Four saved places** for each program, and one more that is written whenever you leave, also when another app comes to the front. A saved place is replaced only when the new one is safely stored.
+- **Nine saved moments** for each program, each with a small picture, and one more that is written whenever you leave, also when another app comes to the front. A saved moment is replaced only when the new one is safely stored.
 - **As fast as it can:** for waiting out slow parts.
 - **Two resets:** one that keeps the memory, and one that starts the program again.
 
@@ -176,7 +184,7 @@ Names are 1 to 32 characters from `A-Za-z0-9 ._-`. ROM images must be exactly 81
 
 ## Storage
 
-PDDB dictionaries `c64.games` and `c64.roms`. Beside the imported files, `c64.games` holds keys that begin with `_`: best scores (`_best.`), saved places (`_state`, `_auto`, `_last`), what programs saved to disks (`_disk.`) and settings (`_setup.`, `_look`). Deleting an imported program deletes its keys too.
+PDDB dictionaries `c64.games` and `c64.roms`. Beside the imported files, `c64.games` holds keys that begin with `_`: best scores (`_best.`), saved moments (`_state`, their pictures `_pic`, `_auto`, `_last`), what programs saved to disks (`_disk.`) and settings (`_setup.`, `_look`). Deleting an imported program deletes its keys too.
 
 The storage can't be asked how full it is, and when it runs out of prepared space it stops everything to ask for the names of hidden bases. So the app counts the files that it can see, uses up to 3 MB (1.2 MB on the small storage of an emulator), and refuses an import that doesn't fit before writing any of it. Files in a basis that isn't open can't be counted. An import that the power goes out on is deleted at the next start.
 
@@ -214,6 +222,7 @@ core/src/tones.rs, paint.rs                          16 colours to one bit, and 
 core/src/state.rs, lz.rs, vault.rs                   saved places, packed and stored safely
 core/src/sound.rs, src/sound.rs                      from the sound chip to samples, and to the loudspeaker
 core/src/inside.rs, pages.rs, watch.rs               looking inside: words, pages, what to stop at
+core/src/past.rs, tape.rs                            going back: the whole machine, and only what changed
 core/src/pace.rs                                     how much time is due
 core/src/rom_stub.rs                                 original stand-in font and start screen
 core/src/basic/, core/programs/basic/                the BASIC: words, numbers, memory, messages; its disk

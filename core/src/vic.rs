@@ -1250,6 +1250,29 @@ impl Vic {
         }
     }
 
+    /// For [`crate::past`]: all of it, also in the middle of a line.
+    pub(crate) fn exact(&mut self, s: &mut State) {
+        s.bytes(&mut self.registers);
+        s.bytes(&mut self.color_ram[..]);
+        let mut n = [self.vc_base, self.rc, self.skip].map(|n| n as u16);
+        n.iter_mut().for_each(|n| s.u16(n));
+        [self.vc_base, self.rc, self.skip] = n.map(|n| n as usize);
+        let (hold, sx) = (&mut self.hold, &mut self.sx);
+        let times = [&mut self.line, &mut self.line_at, &mut self.raster_at, &mut self.since, &mut self.held, &mut hold.0, &mut hold.1];
+        times.into_iter().chain(sx).for_each(|t| s.i32(t));
+        s.u32(&mut self.opened);
+        for b in [
+            &mut self.irq, &mut self.fetching, &mut self.display, &mut self.border, &mut self.side, &mut self.open, &mut self.row_done,
+            &mut self.picked, &mut self.advanced,
+        ] {
+            s.bool(b);
+        }
+        let bytes = [&mut self.flags, &mut self.last, &mut self.active, &mut self.second, &mut self.hit_sprites, &mut self.hit_background];
+        bytes.into_iter().chain(&mut self.place).chain(&mut self.matrix).chain(&mut self.colors).for_each(|b| s.u8(b));
+        self.plain.iter_mut().for_each(|b| s.bool(b));
+        self.mark_starts();
+    }
+
     pub(crate) fn state(&mut self, s: &mut State) {
         self.end_row();
         self.pick();

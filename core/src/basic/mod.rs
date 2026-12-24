@@ -66,6 +66,21 @@ pub(crate) struct Basic {
     trouble: Option<(Trouble, Option<u16>)>,
 }
 
+impl Basic {
+    /// For [`crate::past`]. Trouble that was over is forgotten.
+    pub(crate) fn exact(&mut self, s: &mut crate::state::State) {
+        s.i32(&mut self.debt);
+        let mut p = self.p as u32;
+        s.u32(&mut p);
+        self.p = p as usize;
+        s.u8(&mut self.depth);
+        s.i32(&mut self.since);
+        let mut t = self.trouble.is_some();
+        s.bool(&mut t);
+        self.trouble = self.trouble.filter(|_| t);
+    }
+}
+
 /// PETSCII from what a Precursor or a file writes.
 pub fn petscii(s: &str) -> Vec<u8> {
     s.chars()
