@@ -353,7 +353,7 @@ def ball():
     for y in range(21):
         r=0
         for x in range(24):
-            d=math.hypot(x-10.5,y-10); lit=d<9.2 and (d>8 or math.hypot(x-8,y-7)<7.2 or y%2==0 and math.hypot(x-9,y-8)<9)
+            d=math.hypot(x-10.5,y-10); lit=d<9.2 and not math.hypot(x-7,y-7)<2.6
             r=r<<1|bool(lit)
         v+=[r>>16,r>>8&255,r&255]
     return v+[0]

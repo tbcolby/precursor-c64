@@ -1,0 +1,206 @@
+= YOUR NAME = Your words, all over the screen. The computer does line 10, then line 20 sends it back, for ever.
+> 10 PRINT "ANA ";
+10 PRINT "HELLO ";
+20 GOTO 10
+= COUNT = FOR counts, and NEXT goes on to the next number.
+> 10 FOR I=1 TO 20 STEP 2
+10 FOR I=1 TO 10
+20 PRINT I
+30 NEXT
+= TIMES TABLE = N is a box with a number in it. Change it once, and the whole table is another one.
+> 10 N=12
+10 N=7
+20 FOR I=1 TO 10
+30 PRINT I;"TIMES";N;"IS";I*N
+40 NEXT
+= GREETING = INPUT waits until you have typed something. A$ is a box for words.
+> 20 PRINT "GOOD EVENING, ";A$;"."
+10 INPUT "WHAT IS YOUR NAME";A$
+20 PRINT "HELLO, ";A$;"!"
+30 PRINT "YOUR NAME HAS";LEN(A$);"LETTERS."
+= STAIRS = TAB goes to a place in the line. When I grows, the word moves right.
+> 20 PRINT TAB(20-I);"STEP"
+10 FOR I=0 TO 20
+20 PRINT TAB(I);"STEP"
+30 NEXT
+= WAVE = SIN swings between -1 and 1. Here it moves a star.
+> 20 T=T+.1
+10 PRINT TAB(18+15*SIN(T));"*"
+20 T=T+.3
+30 GOTO 10
+= DICE = RND makes a number between 0 and 1 that nobody can foresee. Times 6 and cut off, it is a die.
+> 20 PRINT INT(RND(1)*20)+1;
+10 FOR I=1 TO 40
+20 PRINT INT(RND(1)*6)+1;
+30 NEXT
+= STARRY SKY = The screen is memory from 1024 on. POKE puts a sign there. 46 is a period.
+> 30 POKE P,42
+10 PRINT CHR$(147)
+20 P=1024+RND(1)*1000
+30 POKE P,46
+40 GOTO 20
+= MAZE = Two diagonal strokes, picked by chance. One line is enough for a maze.
+> 10 PRINT CHR$(205.8+RND(1));
+10 PRINT CHR$(205.5+RND(1));
+20 GOTO 10
+= PYRAMID = A loop within a loop: the inner one draws a row, the outer one all rows.
+> 30 FOR J=1 TO I:PRINT "O";:NEXT
+10 FOR I=1 TO 21 STEP 2
+20 PRINT TAB(19-I/2);
+30 FOR J=1 TO I:PRINT "*";:NEXT
+40 PRINT:NEXT
+= CLOCK = TI$ is a clock that goes by itself: hours, minutes and seconds.
+> 10 TI$="235950"
+10 TI$="120000"
+20 PRINT CHR$(147)
+30 PRINT CHR$(19);TI$
+40 GOTO 30
+= WEIGHT = What the scales would say on the moon. For Mars it is .38 instead of .165.
+> 20 PRINT "ON MARS THEY SAY";INT(W*.38)
+10 INPUT "WHAT DO THE SCALES SAY";W
+20 PRINT "ON THE MOON THEY SAY";INT(W*.165)
+30 GOTO 10
+= COINS = Is a coin fair? A hundred throws aren't many. Try more.
+> 10 N=1000
+10 N=100
+20 FOR I=1 TO N
+30 IF RND(1)<.5 THEN H=H+1
+40 NEXT
+50 PRINT "HEADS";H;"TAILS";N-H
+= BACKWARD = MID$ takes letters out of a word. STEP -1 counts down.
+> 20 FOR I=1 TO LEN(A$) STEP 2
+10 INPUT "A WORD";A$
+20 FOR I=LEN(A$) TO 1 STEP -1
+30 PRINT MID$(A$,I,1);
+40 NEXT:PRINT
+50 GOTO 10
+= SECRET = Each letter becomes the next one in the alphabet. With -1 it turns a secret back.
+> 30 C=ASC(MID$(A$,I,1))-1
+10 INPUT "A WORD";A$
+20 FOR I=1 TO LEN(A$)
+30 C=ASC(MID$(A$,I,1))+1
+40 PRINT CHR$(C);
+50 NEXT:PRINT:GOTO 10
+= RABBITS = Each number is the sum of the two before it. Rabbits and sunflowers know them.
+> 10 A=2:B=5
+10 A=1:B=1
+20 FOR I=1 TO 20
+30 PRINT A;
+40 C=A+B:A=B:B=C
+50 NEXT
+= PRIMES = Numbers that nothing divides. S is the root: past it there is nothing to find.
+> 10 FOR N=1001 TO 1200 STEP 2
+10 FOR N=3 TO 200 STEP 2
+20 S=SQR(N)
+30 FOR D=3 TO S STEP 2
+40 IF N/D=INT(N/D) THEN 60
+50 NEXT:PRINT N;
+60 NEXT N
+= CHART = DATA holds numbers, and READ takes one after the other. A bar for each.
+> 60 DATA 20,18,15,11,6,1,0
+10 FOR I=1 TO 7
+20 READ N
+30 PRINT I;TAB(5);
+40 FOR J=0 TO N:PRINT "#";:NEXT:PRINT
+50 NEXT
+60 DATA 3,8,5,12,20,16,9
+= RISING TONE = The sound chip is at 54272. Its number 1 is how high the tone is.
+> 30 FOR H=80 TO 10 STEP -1
+10 S=54272:POKE S+24,15
+20 POKE S+5,0:POKE S+6,240:POKE S+4,17
+30 FOR H=10 TO 80
+40 POKE S+1,H
+50 FOR W=1 TO 15:NEXT:NEXT
+60 POKE S+4,16
+= TUNE = Notes are in DATA: how high, and how long. 0 ends it. Write your own.
+> 60 DATA 33,2,28,2,25,2,22,2,25,2,28,2,33,6,0,0
+10 S=54272:POKE S+24,15:POKE S+5,9
+20 READ H,L:IF H=0 THEN END
+30 POKE S+1,H:POKE S+4,33
+40 FOR W=1 TO L*90:NEXT
+50 POKE S+4,32:GOTO 20
+60 DATA 17,2,19,2,21,2,22,2,25,4,25,4,28,2,28,2,25,6,0,0
+= DRUM = Noise that dies away is a drum. X and - are beats and rests.
+> 20 A$="X-XXX-X-XX-XX-XX"
+10 S=54272:POKE S+24,15:POKE S+5,7
+20 A$="X---X---X---X-X-"
+30 FOR I=1 TO 16
+40 IF MID$(A$,I,1)="X" THEN POKE S+1,20:POKE S+4,129
+50 FOR W=1 TO 80:NEXT:POKE S+4,128
+60 NEXT:GOTO 30
+= KEYS = GET looks for a key and doesn't wait. Each key has a number.
+> 30 PRINT A$;A$;A$;" ";
+10 PRINT "PRESS SOME KEYS."
+20 GET A$:IF A$="" THEN 20
+30 PRINT A$;ASC(A$);" ";
+40 GOTO 20
+= QUICK = How fast are you? TI counts sixty times a second. Wait for the word GO.
+> 50 PRINT INT((TI-T)*1000/60);"THOUSANDTHS OF A SECOND"
+10 PRINT "WAIT FOR IT..."
+20 FOR I=1 TO 1000+RND(1)*2000:NEXT
+30 GET A$:IF A$<>"" THEN 30
+40 PRINT "GO! PRESS A KEY.":T=TI
+45 GET A$:IF A$="" THEN 45
+50 PRINT INT((TI-T)/.6)/100;"SECONDS"
+= BALL = X and Y are where the ball is, U and V where it goes. At a wall they turn round.
+> 20 X=3:Y=3:U=2:V=1
+10 PRINT CHR$(147)
+20 X=3:Y=3:U=1:V=1
+30 P=1024+Y*40+X:POKE P,81
+40 FOR W=1 TO 20:NEXT:POKE P,32
+50 X=X+U:IF X<1 OR X>37 THEN U=-U
+60 Y=Y+V:IF Y<1 OR Y>23 THEN V=-V
+70 GOTO 30
+= SPRITE = A picture that the chip moves by itself. Here it is a plain block of 63 bytes.
+> 40 FOR X=30 TO 250 STEP 5
+10 FOR I=832 TO 894:POKE I,255:NEXT
+20 POKE 2040,13:POKE 53287,1:POKE 53269,1
+30 POKE 53249,150
+40 FOR X=30 TO 250
+50 POKE 53248,X:NEXT
+60 GOTO 40
+= STEER = Move the block with a, d, w and s. V is how far it goes.
+> 30 V=16
+10 FOR I=832 TO 894:POKE I,255:NEXT
+20 POKE 2040,13:POKE 53287,1:POKE 53269,1
+30 V=4:X=150:Y=130
+40 POKE 53248,X:POKE 53249,Y
+50 GET A$:IF A$="A" AND X>30 THEN X=X-V
+60 IF A$="D" AND X<235 THEN X=X+V
+70 IF A$="W" AND Y>60 THEN Y=Y-V
+80 IF A$="S" AND Y<210 THEN Y=Y+V
+90 GOTO 40
+= SPIRAL = SIN and COS go round in a circle. R makes the circle grow.
+> 40 T=T+2.4:R=R+.05
+10 PRINT CHR$(147):R=1
+20 X=INT(20+R*1.6*COS(T)):Y=INT(12+R*SIN(T))
+30 POKE 1024+Y*40+X,42
+40 T=T+.2:R=R+.05
+50 IF R<11 THEN 20
+60 GOTO 60
+= SNOW = Each new line at the bottom pushes all others up. So the snow goes the wrong way.
+> 10 PRINT TAB(RND(1)*39);"*"
+10 PRINT TAB(RND(1)*39);"."
+20 FOR W=1 TO 30:NEXT
+30 GOTO 10
+= HILLS = H goes up or down a little each time. That is how computers make mountains.
+> 30 H=H+INT(RND(1)*7)-3
+10 PRINT CHR$(147):H=12
+20 FOR X=0 TO 39
+30 H=H+INT(RND(1)*3)-1
+40 IF H<4 THEN H=4
+50 IF H>22 THEN H=22
+60 FOR Y=H TO 23:POKE 1024+Y*40+X,160:NEXT
+70 NEXT
+80 GOTO 80
+= ROAD = A game. z and c steer the car. Line 40 is the road, and how wide it is.
+> 40 PRINT TAB(R);"I      I"
+10 PRINT CHR$(147):R=14:X=20
+20 R=R+INT(RND(1)*3)-1:IF R<1 THEN R=1
+30 IF R>28 THEN R=28
+40 PRINT TAB(R);"I          I"
+50 GET A$:X=X+(A$="Z")-(A$="C")
+60 P=1024+12*40+X:IF PEEK(P)<>32 THEN 90
+70 POKE P,22:S=S+1:FOR W=1 TO 60:NEXT
+80 POKE P,32:GOTO 20
+90 PRINT "OFF THE ROAD. YOU CAME";S;"MILES."

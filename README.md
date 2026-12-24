@@ -45,6 +45,12 @@ RUN
 
 The six programs on the disk are in `core/programs/basic`. What you save is kept beside them.
 
+## Learn BASIC
+
+"Learn BASIC" on the menu is for somebody who has never seen a C64. It has thirty programs of two to ten lines, from "Your name" to a small driving game. Pick one, and it is listed on the C64's screen. The text below says what it does and what to do next: run it, stop it, type one line that changes it, run it again. For the first that takes less than a minute.
+
+They are on a disk of their own, called LEARN, and what you SAVE goes there too. F4 and then n has the next program. They always use the app's BASIC, also if you have imported ROMs. The listings are in `core/programs/basic/learn.txt`.
+
 ## Games by others
 
 Six games by other people come with the app, under "Games by others" on the menu. They are unchanged: the app has the files as their makers released them, packed. Thank you to all of them.
@@ -182,7 +188,7 @@ The whole 320x200 picture is shown with some of its border. When a program opens
 
 ## Speed
 
-Measured with 0.8.0 and 0.9.0 on an emulated Precursor at 100 MHz, over ten seconds with sound:
+Measured with 0.8.0 to 0.10.0 on an emulated Precursor at 100 MHz, over ten seconds with sound:
 
 | | New pictures a second | Processor used |
 |---|---|---|
@@ -194,11 +200,11 @@ Measured with 0.8.0 and 0.9.0 on an emulated Precursor at 100 MHz, over ten seco
 | Plasma | 10 | 93% |
 | Party | 8 | 94% |
 | No edges | 5 | 96% |
-| Raster show | 3 | 97% |
+| Raster show | 4 | 98% |
 
 Up to 0.7.0 this table said more, up to 18. It counted how often the display was refreshed, and one new picture can take two refreshes. Now it counts pictures. Counted the same way, 0.7.0 showed 3.3 a second in No edges and 11 in Swarm.
 
-The machine itself always ran at the full 50 pictures a second, and the sound had no gaps. When there isn't time to show every picture, some are left out, spread evenly: in Raster show up to 0.4 seconds pass between two. Working out a picture takes 4 ms at the prompt, 7 to 10 in most programs and 14 in No edges, of the 20 there are, sound included. The rest goes into painting, 20 to 110 ms for a picture. Keeping the past takes about 4% of the processor.
+The machine itself ran at the full 50 pictures a second, and the sound had no gaps. When a best score is stored, everything stands still for about a second. When there isn't time to show every picture, some are left out, spread evenly: in Raster show up to 0.4 seconds pass between two. Working out a picture takes 4 ms at the prompt, 7 to 10 in most programs and 14 in No edges, of the 20 there are, sound included. The rest goes into painting, 10 to 90 ms for a picture. Keeping the past takes about 4% of the processor.
 
 The emulated processor has a perfect cache, so a real device will be slower.
 
@@ -238,7 +244,7 @@ The storage can't be asked how full it is, and when it runs out of prepared spac
 
 ## Testing
 
-`cd core && cargo test` runs the tests: every instruction and its time, the chips, timers and collisions, all picture modes, disk and tape images, saved states, and the built-in programs, which are played by the tests. Each game by others is started and played for a moment, and all programs are watched for flashing. Broken files, damaged saved places and random programs are thrown at it by the thousand, and must never stop it. Importing is tested over real local connections: right, wrong and missing codes, dropped connections, files that are too big. The Klaus Dormann functional test is not included and has not been run here. To run it: `KLAUS_6502_BIN=/path/6502_functional_test.bin cargo test -- --ignored`.
+`cd core && cargo test` runs the tests: every instruction and its time, the chips, timers and collisions, all picture modes, disk and tape images, saved states, and the built-in programs, which are played by the tests. The thirty programs to learn from are run, changed as they say, and run again. Each game by others is started and played for a moment, and all programs are watched for flashing. Broken files, damaged saved places and random programs are thrown at it by the thousand, and must never stop it. Importing is tested over real local connections: right, wrong and missing codes, dropped connections, files that are too big. The Klaus Dormann functional test is not included and has not been run here. To run it: `KLAUS_6502_BIN=/path/6502_functional_test.bin cargo test -- --ignored`.
 
 `cargo run --release --example shots` takes pictures of a program on a computer.
 
@@ -265,7 +271,7 @@ core/src/maker.rs, core/programs/tune.s              the tune screen, and the pr
 core/src/past.rs, tape.rs                            going back: the whole machine, and only what changed
 core/src/pace.rs                                     how much time is due
 core/src/rom_stub.rs                                 original stand-in font and start screen
-core/src/basic/, core/programs/basic/                the BASIC: words, numbers, memory, messages; its disk
+core/src/basic/, core/programs/basic/                the BASIC: words, numbers, memory, messages; its disks and lessons
 core/src/programs.rs, core/programs/                 the built-in programs, their source and assembler
 core/src/files.rs, calm.rs                          files opened by programs, no flashing
 core/games/                                          the games by others with their licenses

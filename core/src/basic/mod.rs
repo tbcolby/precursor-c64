@@ -12,6 +12,7 @@
 //! BASIC program like any other.
 
 pub mod float;
+pub mod lessons;
 pub mod samples;
 mod store;
 mod trouble;
@@ -1277,6 +1278,18 @@ impl Machine {
         }
         Ok(())
     }
+
+    /// Put a program at $0801, as LOAD does, without starting it.
+    pub fn put_program(&mut self, bytes: &[u8]) {
+        let end = 0x801 + bytes.len().min(0x9000);
+        self.bus.ram[0x801..end].copy_from_slice(&bytes[..end - 0x801]);
+        self.relink();
+        self.set_word(0x2D, end as u16);
+        self.clear();
+    }
+
+    /// Is a BASIC program at work? Waiting for INPUT counts, LIST doesn't.
+    pub fn runs_program(&self) -> bool { self.mode == RomMode::Stub && !self.at_ready() && !self.direct() }
 
     /// Start a program that has been put at $0801.
     pub(crate) fn run_program(&mut self, end: u16) {

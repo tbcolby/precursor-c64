@@ -1,5 +1,13 @@
 # Changes
 
+## 0.10.0: Learn BASIC
+
+- **Your first program in a minute.** "Learn BASIC" is on the menu for people who have never seen a C64. Run a program of two lines, stop it, type one line that the screen gives you, and it says your name.
+- **Thirty short programs** to run, change and learn from: loops, dice, a maze in one line, a clock, secret writing, primes, tunes and drums, sprites, and a small driving game. Each says what it shows and one line to change, and the text below the picture always has the next step. F4, then n, goes on to the next.
+- They are on a disk of their own, where you can SAVE yours. The six programs of "BASIC" are where they were.
+- **Raster show is lighter:** its balls are plain, so they are painted quicker.
+- Places saved with 0.1.0 to 0.9.0 open.
+
 ## 0.9.0: Two games and a party
 
 - **Skates.** Catch all the stars on the ice. You slide until something is in the way, so think first. Thirty levels, from four moves to twenty-two. Each says in how few moves it can be done, and that is true: a program looked at every shorter way. Space takes a move back, as many as you like.

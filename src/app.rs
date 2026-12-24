@@ -3,6 +3,7 @@
 
 use std::cell::Cell;
 
+use c64_core::basic::lessons::{self, Guide};
 use c64_core::basic::{samples, Trouble};
 use c64_core::art::No;
 use c64_core::easel::{self, Easel, Press};
@@ -79,6 +80,8 @@ enum Item {
     Imported(usize),
     Import,
     Prompt,
+    /// Thirty short programs, and what to do with them.
+    Learn,
     /// Go on with what was running last.
     Continue,
     /// To the games by others, who made them, and back.
@@ -361,6 +364,8 @@ pub struct App {
     /// The tune screen, and the stored program that its tune is.
     maker: Option<Box<Maker>>,
     tune_key: Option<String>,
+    /// What to do next with a program to learn from.
+    guide: Option<Guide>,
     tip: String,
     /// The moment that the next `d` deletes.
     dropping: Option<usize>,
@@ -442,6 +447,7 @@ impl App {
             easel: None,
             maker: None,
             tune_key: None,
+            guide: None,
             tip: String::new(),
             dropping: None,
             colours: Cell::new(cfg!(target_arch = "wasm32")),
@@ -569,6 +575,7 @@ impl App {
         let item = match programs::find(id) {
             Some(i) => Item::Builtin(i),
             None if id == programs::BASIC.id => Item::Prompt,
+            None if id == programs::LEARN.id => Item::Learn,
             None => return false,
         };
         if self.mode == Mode::Importing {
@@ -579,6 +586,9 @@ impl App {
         }
         (self.mode, self.overlay, self.games_open) = (Mode::Menu, Overlay::None, false);
         self.start_running(item);
+        if item == Item::Learn {
+            self.begin_lesson(0);
+        }
         self.draw(true);
         self.mode == Mode::Running
     }
@@ -695,7 +705,7 @@ impl App {
         v.extend(self.last.map(|_| Item::Continue));
         v.extend(MENU.iter().map(|&i| Item::Builtin(i)));
         let at = v.len() - MENU.len() + OWN_GAMES;
-        v.splice(at..at, [Item::Games, Item::Prompt]);
+        v.splice(at..at, [Item::Games, Item::Learn, Item::Prompt]);
         v.extend((0..self.game_list.len()).map(Item::Imported));
         v.push(Item::Import);
         v
@@ -711,6 +721,7 @@ impl App {
             Item::Builtin(i) => BUILTINS.get(i).map(|b| b.name),
             Item::Imported(i) => self.game_list.get(i).map(|s| s.as_str()),
             Item::Prompt => Some("BASIC"),
+            Item::Learn => Some("Learn BASIC"),
             _ => None,
         }
     }
@@ -749,6 +760,7 @@ impl App {
             Item::Import => format!("Send a .prg, .t64 or .d64 file from a computer on the same network (port {}).", import::PORT),
             Item::Prompt if self.has_roms => "The C64 as it starts, with your BASIC and KERNAL.".into(),
             Item::Prompt => "Type a program and run it. This BASIC was written for this app, and there are six short programs on its disk.".into(),
+            Item::Learn => "Never seen a C64? Start here. Thirty short programs, and each says what to change in it. The first takes a minute.".into(),
             Item::Continue => "From where it was when you left it.".into(),
         }
     }
@@ -791,6 +803,7 @@ impl App {
         match item {
             Item::Builtin(_) => format!("b.{}", self.name(item).unwrap_or_default()),
             Item::Imported(_) => format!("i.{}", self.name(item).unwrap_or_default()),
+            Item::Learn => "l.".into(),
             _ => "p.".into(),
         }
     }
@@ -801,6 +814,7 @@ impl App {
             b'b' => BUILTINS.iter().position(|b| b.name.as_bytes() == name).map(Item::Builtin),
             b'i' => self.game_list.iter().position(|g| g.as_bytes() == name).map(Item::Imported),
             b'p' => Some(Item::Prompt),
+            b'l' => Some(Item::Learn),
             _ => None,
         }
     }
@@ -941,6 +955,7 @@ impl App {
         }
         self.running = item;
         self.tune_key = None;
+        self.guide = None;
         self.warp = false;
         self.hurry = 0;
         self.played = 0;
@@ -948,7 +963,7 @@ impl App {
         let own = if let Item::Builtin(i) = item { BUILTINS[i].feel } else { Feel::Hold };
         let stored = vault::load(&self.kept(), &format!("_setup.{}", self.tag(item)));
         self.setup = stored.and_then(|b| Setup::from_bytes(&b)).unwrap_or(Setup::new(own));
-        let mut machine = self.new_machine(matches!(item, Item::Builtin(_)));
+        let mut machine = self.new_machine(matches!(item, Item::Builtin(_) | Item::Learn));
         let data = match item {
             Item::Builtin(i) => BUILTINS[i].file().into_owned(),
             Item::Imported(_) => match self.games.read_bytes(&name) {
@@ -966,8 +981,8 @@ impl App {
                 d.apply(&c);
             }
         }
-        if item == Item::Prompt && self.roomy {
-            let mut d = samples::disk();
+        if matches!(item, Item::Prompt | Item::Learn) && self.roomy {
+            let mut d = if item == Item::Learn { lessons::disk() } else { samples::disk() };
             if let Some(c) = vault::load(&self.kept(), &format!("_disk.{}", self.tag(item))) {
                 d.apply(&c);
             }
@@ -995,12 +1010,21 @@ impl App {
         self.machine = Some(machine);
         if on {
             match self.load_state(None) {
-                Ok(()) => self.begin(),
+                Ok(()) => {
+                    if item == Item::Learn {
+                        self.guide = self.machine.as_ref().and_then(|m| Guide::of(m));
+                    }
+                    self.begin();
+                }
                 Err(e) => self.fail(format!("Can't go on with {name}"), e),
             }
             return;
         }
         match data {
+            _ if item == Item::Learn => {
+                self.over = ListState::default();
+                self.overlay = Overlay::Files;
+            }
             None => self.open_files(),
             Some(d) => self.launch(&name, &d),
         }
@@ -1037,6 +1061,19 @@ impl App {
             Ok(data) => self.launch(&name, &data),
             Err(e) => self.fail(format!("Can't load {name}"), e.text()),
         }
+    }
+
+    /// Put a program to learn from into the machine, and show it.
+    fn begin_lesson(&mut self, n: usize) {
+        let (Some(mut g), Some(m)) = (Guide::new(n), self.machine.as_mut()) else { return };
+        m.boot();
+        m.frames = 0;
+        self.played = 0;
+        self.hurry = 0;
+        self.tip.clear();
+        g.begin(m);
+        self.guide = Some(g);
+        self.begin();
     }
 
     /// Start a program in the machine that is ready for it. No program: just boot.
@@ -1092,7 +1129,7 @@ impl App {
         let style = self.style_now();
         let crisp = match self.running {
             Item::Builtin(i) => BUILTINS[i].by.is_none(),
-            item => item == Item::Prompt,
+            item => matches!(item, Item::Prompt | Item::Learn),
         };
         let fire = self.by().map_or(FIRE, |b| b.fire);
         let Some(m) = self.machine.as_mut() else { return };
@@ -1367,7 +1404,8 @@ impl App {
                 self.over_shown = true;
                 self.draw_info(true);
             }
-            let told = self.machine.as_ref().and_then(|m| m.trouble()) != self.told;
+            let step = self.guide.as_mut().zip(self.machine.as_ref()).is_some_and(|(g, m)| g.look(m));
+            let told = step || self.machine.as_ref().and_then(|m| m.trouble()) != self.told;
             if told && !over {
                 self.draw_info(true);
             }
@@ -2315,6 +2353,7 @@ impl App {
                     Pause::Feel => format!("Stick feel: {}", self.setup.feel.name()),
                     Pause::Autofire => format!("Autofire: {}", on(self.setup.autofire)),
                     Pause::Key => "Press another C64 key".into(),
+                    Pause::Files if self.running == Item::Learn => "Next program (n)".into(),
                     Pause::Files => "Programs on this disk".into(),
                     Pause::Warp => format!("As fast as it can: {}", on(self.warp)),
                     Pause::Below => format!("Voices and sprites: {}", if self.below { "shown" } else { "hidden" }),
@@ -2333,6 +2372,9 @@ impl App {
                 .chain(EXTRA_KEYS.iter().map(|k| k.0.to_string()))
                 .chain(["RESTORE".into(), "RUN/STOP and RESTORE".into()])
                 .collect(),
+            Overlay::Files if self.running == Item::Learn => {
+                lessons::all().iter().enumerate().map(|(i, l)| format!("{}. {}", i + 1, sentence(l.title))).collect()
+            }
             Overlay::Files => {
                 let mut v: Vec<String> = self
                     .files()
@@ -2382,10 +2424,14 @@ impl App {
                 Some(Pause::Flashes) => "If more than a quarter of the picture swings between light and dark more than three times a second, a calm picture stays instead.".into(),
                 Some(Pause::Sound) => "The voices of the C64's sound chip. It never gets louder than this app allows.".into(),
                 Some(Pause::Warp) => "For waiting out a slow part.".into(),
+                Some(Pause::Files) if self.running == Item::Learn => "All thirty, with the next one picked. What you changed is gone then, unless you SAVE it first.".into(),
                 Some(Pause::Files) => "Load another part, or turn to another program.".into(),
                 Some(Pause::Reset) => "The C64's reset, with the program still in memory.".into(),
                 _ => self.status.clone(),
             },
+            Overlay::Files if self.running == Item::Learn => {
+                lessons::all().get(self.over.selected).map_or(String::new(), |l| l.about.into())
+            }
             Overlay::Keys => "It is pressed once, and the program goes on.".into(),
             _ => self.status.clone(),
         }
@@ -2410,6 +2456,7 @@ impl App {
         match key {
             Key::Up | Key::Down => self.over.step(if key == Key::Up { -1 } else { 1 }, n, self.visible_rows),
             Key::Char('t') if self.overlay == Overlay::Pause && self.has_tune() => self.pause_pick(Pause::Tune),
+            Key::Char('n') if self.overlay == Overlay::Pause && self.running == Item::Learn => self.pause_pick(Pause::Files),
             Key::Char(c @ ('i' | 'r' | 's' | 'l' | 'd')) if self.overlay == Overlay::Pause => {
                 self.pause_pick(match c {
                     'i' => Pause::Inside,
@@ -2439,6 +2486,7 @@ impl App {
                     }
                     _ if key != Key::Enter => {}
                     Overlay::Keys => self.press_extra(i),
+                    Overlay::Files if self.running == Item::Learn => self.begin_lesson(i),
                     Overlay::Files => {
                         let files = self.files();
                         match files.get(i) {
@@ -2497,7 +2545,15 @@ impl App {
             }
             Pause::Save | Pause::Load => self.open_moments(p == Pause::Save),
             Pause::Key => open(Overlay::Keys),
-            Pause::Files => open(Overlay::Files),
+            Pause::Files => {
+                open(Overlay::Files);
+                if let Some(g) = &self.guide {
+                    // The next one.
+                    for _ in 0..(g.number + 1) % 30 {
+                        self.over.step(1, 30, self.visible_rows);
+                    }
+                }
+            }
             Pause::Arrows => {
                 self.stick = self.stick.next();
                 self.setup.stick = Some(self.stick);
@@ -2544,6 +2600,10 @@ impl App {
             Pause::Restart => match (self.running, self.file.take()) {
                 // The disk stays in the drive.
                 (Item::Imported(_) | Item::Prompt, Some(e)) => self.run_file(e),
+                (Item::Learn, _) => {
+                    let n = self.guide.as_ref().map_or(0, |g| g.number);
+                    self.begin_lesson(n);
+                }
                 (item, _) => {
                     self.keep_disk();
                     self.start_running(item);
@@ -2774,6 +2834,7 @@ impl App {
         let name = self.name(self.running).unwrap_or("Commodore 64").to_string();
         let (title, hint) = match self.overlay {
             Overlay::Keys => ("Press a C64 key".to_string(), "⏎ press · Backspace back"),
+            Overlay::Files if self.running == Item::Learn => (name, "↑↓ pick · ⏎ open · Backspace back"),
             Overlay::Files => (name, "⏎ load and run · Backspace back"),
             _ => (name, "⏎ pick · F4 goes on"),
         };
@@ -2820,7 +2881,7 @@ impl App {
     /// Why nothing more will happen, if the program has stopped.
     fn ending(&self) -> Option<String> {
         let m = self.machine.as_ref()?;
-        let done = m.finished() && self.running != Item::Prompt;
+        let done = m.finished() && !matches!(self.running, Item::Prompt | Item::Learn);
         m.halt_reason().or_else(|| done.then(|| "The program has finished.".into()))
     }
 
@@ -2866,7 +2927,10 @@ impl App {
         if clear {
             self.screen.fill(Point::new(0, y), Point::new(size.x - 1, size.y - 1), PixelColor::Light);
         }
-        let title = self.name(self.running).unwrap_or_default().to_string();
+        let mut title = self.name(self.running).unwrap_or_default().to_string();
+        if let Some(g) = &self.guide {
+            title = format!("{}. {}", g.number + 1, sentence(g.lesson.title));
+        }
         let (about, keys) = match self.running {
             Item::Builtin(i) => (BUILTINS[i].about, BUILTINS[i].keys),
             Item::Imported(_) if self.has_tune() => (self.status.as_str(), "A tune that plays by itself. F4, then t, opens its notes."),
@@ -2875,13 +2939,20 @@ impl App {
                 "Type a line and press Enter. For a start: 10 PRINT \"HELLO \"; then 20 GOTO 10 and RUN.",
                 "` is RUN/STOP, Backspace is DEL. F1 and F2 are the C64's F1 and F3; the menu has the other keys.",
             ),
+            Item::Learn => ("This is one of the thirty programs, and you changed it. Go on as you like.", "F1 lists, F2 runs, ` stops. F4, then n, has the next program."),
             _ => (
                 "Try 10 PRINT \"HELLO \"; then 20 GOTO 10 and RUN. Six programs are on the disk: LOAD \"$\",8 and LIST show their names.",
                 "F1 lists, F2 runs, ` stops. Arrows go to any line: change it there and press Enter.",
             ),
         };
         // If BASIC stopped at something, what it means goes first.
-        let advice = self.machine.as_ref().and_then(|m| m.advice());
+        let step = self.guide.as_ref().map(|g| g.text());
+        let (about, keys) = match &step {
+            Some(s) => (s.as_str(), "F1 lists, F2 runs, ` stops. F4, then n, has the next program."),
+            None => (about, keys),
+        };
+        let own = |m: &&Box<Machine>| step.is_none() || !matches!(m.trouble(), Some((Trouble::Stopped, _)));
+        let advice = self.machine.as_ref().filter(own).and_then(|m| m.advice());
         self.told = self.machine.as_ref().and_then(|m| m.trouble());
         let about = advice.as_deref().unwrap_or(if self.tip.is_empty() { about } else { &self.tip });
         self.screen.footer(if self.warp { "F4 menu · as fast as it can" } else { "F4 menu" });
@@ -3024,6 +3095,11 @@ impl App {
         };
         put(&self.screen, &mut self.painter, bits, 0, zoom)
     }
+}
+
+/// Capitals as a sentence has them. BASIC keeps its own.
+fn sentence(title: &str) -> String {
+    title.chars().enumerate().map(|(i, c)| if i == 0 { c } else { c.to_ascii_lowercase() }).collect()
 }
 
 /// A key, as the drawing and the tune screen want it.
