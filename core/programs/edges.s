@@ -12,7 +12,7 @@ zframe = $10
 zseen  = $11
 zptr   = $12
 zm     = $14
-zsp    = $15
+zflow    = $15
 zkey   = $16
 zedge  = $17        ; 8: open. 9: one more, so that taking one away doesn't matter
 zrsel  = $18        ; the same for top and bottom
@@ -157,11 +157,11 @@ irq1: pha
  lda #$ff
  sta $d019
  tsx
- stx zsp
+ stx zflow
  cli
 {idle}
  .org $0a00          ; a branch into another page would take a cycle more
-irq2: ldx zsp
+irq2: ldx zflow
  txs
  ldx #{wait}
 j1: dex

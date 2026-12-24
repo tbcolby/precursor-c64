@@ -44,10 +44,11 @@ def asm(src,org=0x0810):
             while True:
                 m=re.match(r'(\w+):\s*',ln)
                 if not m: break
+                assert ps or m[1] not in lab,'twice: '+m[1]
                 lab[m[1]]=pc; ln=ln[m.end():]
             if not ln: continue
             if '=' in ln and re.match(r'\w+\s*=',ln):
-                k,v=ln.split('=',1); lab[k.strip()]=ev(v,ps); continue
+                k,v=ln.split('=',1); k=k.strip(); assert ps or lab.get(k) in (None,ev(v,ps)),'twice: '+k; lab[k.strip()]=ev(v,ps); continue
             p=ln.split(None,1); mn=p[0]; a=p[1].strip() if len(p)>1 else ''
             if mn=='.org':
                 t=ev(a,ps); assert t>=pc,(ln,hex(pc)); ps and print('   ',hex(pc),'free up to',hex(t)); out+=bytes(t-pc); pc=t; continue
@@ -519,9 +520,9 @@ zs1=$1c
 znew=$1d
 zx=$1e
 zy=$1f
-zspd=$20
+zpace=$20
 zt=$21
-zcnt=$25
+ztens=$25
 zfirst=$26
 zmsg=$27
 best=$02a8           ; two digits: tens, hundreds. The app keeps them between runs
@@ -626,7 +627,7 @@ s4: dex
  sta zdir
  sta znew
  lda #9
- sta zspd
+ sta zpace
  jsr score
  jsr where
  ldx zhead
@@ -654,7 +655,7 @@ h1: lda #32
 go: lda #tngrass
  jsr song
  jsr food
-turn: lda zspd
+turn: lda zpace
  sta zt
 t1: jsr keys
  jsr vsync
@@ -726,10 +727,10 @@ okay: lda #7
  bne sp
  jsr score
  jmp dead
-sp: lda zspd
+sp: lda zpace
  cmp #4
  bcc sc
- dec zspd
+ dec zpace
 sc: jsr score
  jsr food
 nofood: lda zgrow
@@ -831,7 +832,7 @@ score: ldx #6
  ldx #35
  ldy best
  lda best+1
-number: sty zcnt  ; hundreds A, tens Y at column X
+number: sty ztens  ; hundreds A, tens Y at column X
  ldy #32
  cmp #10
  bcc nu
@@ -842,7 +843,7 @@ nu: clc
  sta $0401,x
  tya
  sta $0400,x
- lda zcnt
+ lda ztens
  clc
  adc #48
  sta $0402,x
@@ -1127,5 +1128,5 @@ B=os.path.dirname(os.path.abspath(__file__))
 tunebox=source('tunebox',**TUNEBOX)
 tune=source('tune',tables=tune_tables(),tints=by(SOUND_TINTS),rowl=by([(0x404+40*i)&255 for i in range(25)]),rowh=by([(0x404+40*i)>>8 for i in range(25)]),
     foot=scr('SPACE STOPS IT, AND LETS IT GO ON'.center(40)),data=by(tune_data('LANTERNS',LANTERNS,[0,0,1,0,2,1])))
-for n,b in dict(tune=tune,edges=edges,tunebox=tunebox,rooftops=rooftops,swarm=swarm,raster=raster,snake=snake,maze=maze,plasma=plasma,rain=rain).items():
+for n,b in dict(lamps=lamps,skates=skates,tune=tune,edges=edges,tunebox=tunebox,rooftops=rooftops,swarm=swarm,raster=raster,snake=snake,maze=maze,plasma=plasma,rain=rain).items():
     open(f'{B}/{n}.prg','wb').write(b); print(n,len(b),'bytes, ends at',hex(0x801+len(b)-2))

@@ -19,7 +19,7 @@ zair   = $1a        ; 0 on a roof, else frames in the air
 zjmp   = $1b        ; jumps since the last roof
 zwant  = $1c        ; frames for which a press on fire still counts
 zfire  = $1d
-zbase  = $1e        ; first column in the ring of heights
+zring  = $1e        ; first column in the ring of heights
 zframe = $1f        ; counted by the interrupt
 zseen  = $20
 zlev   = $21
@@ -250,7 +250,7 @@ n1: sta score,x
  sta zlives
  jsr level
 town: lda #0            ; an easy start: one wide roof
- sta zbase
+ sta zring
  sta zf
  sta zfr
  sta zair
@@ -317,7 +317,7 @@ s2:
  inx
  cpx #39
  jne s2
- inc zbase
+ inc zring
  lda #39
  sta zcol
  jsr column
@@ -532,7 +532,7 @@ place: lsr            ; X: its place in the ring, zcol: its column
  lsr
  sta zcol
  clc
- adc zbase
+ adc zring
  and #63
  tax
  rts
@@ -660,7 +660,7 @@ column: lda zgleft
 k1: dec zgleft
  lda zcol
  clc
- adc zbase
+ adc zring
  and #63
  tax
  lda #0

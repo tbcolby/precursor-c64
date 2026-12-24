@@ -70,8 +70,8 @@ pub struct Item {
 }
 
 /// Names that never change, in the order of [`BUILTINS`].
-const IDS: [&str; 16] =
-    ["snake", "maze", "plasma", "rain", "rooftops", "swarm", "raster", "dreadcastle", "gladsheim", "quattro", "2048", "teleporter", "trex", "tunebox", "edges", "tune"];
+const IDS: [&str; 18] =
+    ["snake", "maze", "plasma", "rain", "rooftops", "swarm", "raster", "dreadcastle", "gladsheim", "quattro", "2048", "teleporter", "trex", "tunebox", "edges", "tune", "skates", "lamps"];
 
 /// The machine without a program: a BASIC to write one in.
 pub const BASIC: Item = Item {
@@ -129,7 +129,7 @@ impl Best {
 }
 
 /// The order of the programs on the menu. Their numbers never change.
-pub const MENU: &[usize] = &[4, 5, 0, 15, 13, 14, 6, 2, 1, 3];
+pub const MENU: &[usize] = &[4, 5, 17, 16, 0, 15, 13, 14, 6, 2, 1, 3];
 /// The same for the games by others.
 pub const GAMES: &[usize] = &[8, 7, 12, 9, 10, 11];
 
@@ -352,6 +352,26 @@ pub static BUILTINS: &[Builtin] = &[
         best: None,
         port: None,
         feel: Feel::Hold,
+        by: None,
+    },
+    Builtin {
+        name: "Skates",
+        about: "Catch all the stars on the ice. You slide until something is in the way, so think first. Thirty levels, and each says in how few moves it can be done.",
+        keys: "Arrows slide, Space takes a move back",
+        prg: include_bytes!("../programs/skates.prg"),
+        best: Some(Best { at: 0x02A8, len: 2 }),
+        port: Some(1),
+        feel: Feel::Tap,
+        by: None,
+    },
+    Builtin {
+        name: "Lamplighter",
+        about: "Walk the town at dusk and light every lamp. Gusts of wind go about and blow them out again, and you too if they catch you. Then comes the next town.",
+        keys: "Arrows walk, Space turns round",
+        prg: include_bytes!("../programs/lamps.prg"),
+        best: Some(Best { at: 0x02A8, len: 5 }),
+        port: Some(1),
+        feel: Feel::Tap,
         by: None,
     },
 ];
@@ -629,6 +649,159 @@ mod tests {
         assert!(wave >= 2 && frames > 3000 && score(&m, 0x02B0) > 1000, "wave {wave}");
         wait(&mut m, 20);
         assert_eq!(score(&m, 0x02A8), score(&m, 0x02B0));
+        assert_eq!(m.halt_reason(), None);
+    }
+
+    /// The fewest moves that catch every star of the level in memory, worked out here once more.
+    fn fewest(m: &Machine) -> usize {
+        let map = &m.bus.ram[0xC000..0xC000 + 198];
+        let stars: Vec<usize> = (0..198).filter(|&i| map[i] == 3).collect();
+        let slide = |mut p: usize, d: isize| {
+            let mut mask = 0u32;
+            while map[p.wrapping_add_signed(d)] < 4 {
+                p = p.wrapping_add_signed(d);
+                mask |= stars.iter().position(|&s| s == p).map_or(0, |i| 1 << i);
+                if map[p] == 2 { break; }
+            }
+            (p, mask)
+        };
+        let mut seen = std::collections::HashSet::from([(m.bus.ram[0x14] as usize, 0u32)]);
+        let mut now: Vec<_> = seen.iter().copied().collect();
+        for n in 1.. {
+            let mut next = Vec::new();
+            for &(p, mask) in &now {
+                for d in [-18, 18, -1, 1] {
+                    let (q, more) = slide(p, d);
+                    if mask | more == (1 << stars.len()) - 1 { return n; }
+                    if seen.insert((q, mask | more)) { next.push((q, mask | more)); }
+                }
+            }
+            assert!(!next.is_empty(), "it can't be done");
+            now = next;
+        }
+        unreachable!()
+    }
+
+    /// Every level of Skates is played to its end in as few moves as it says, and no way is shorter.
+    #[test]
+    fn skates_can_be_done_in_as_few_moves_as_it_says() {
+        use crate::memory::joy::{DOWN, FIRE, LEFT, RIGHT, UP};
+        let mut m = start("Skates");
+        m.port = Some(1);
+        m.joystick.feel = Feel::Tap;
+        wait(&mut m, 60);
+        m.push_stick(FIRE);
+        wait(&mut m, 30);
+        let ways = include_str!("../programs/levels.txt").lines().filter(|l| l.split(' ').count() == 3 && l.as_bytes()[0].is_ascii_digit());
+        let mut done = 0;
+        for (i, l) in ways.enumerate() {
+            let mut l = l.split(' ').skip(1);
+            let (few, way) = (l.next().unwrap().parse::<usize>().unwrap(), l.next().unwrap());
+            assert_eq!((m.bus.ram[0x12], m.bus.ram[0x13]), (1, i as u8), "level {}", i + 1);
+            assert_eq!(fewest(&m), few, "level {}", i + 1);
+            for (n, c) in way.chars().enumerate() {
+                let (at, map) = (m.bus.ram[0x14], m.bus.ram[0xC000..0xC0C6].to_vec());
+                let stick = match c { 'U' => UP, 'D' => DOWN, 'L' => LEFT, _ => RIGHT };
+                m.push_stick(stick);
+                wait(&mut m, 90);
+                assert!(m.bus.ram[0x14] != at, "level {}, move {n} {c}", i + 1);
+                // Taken back, all is as it was, and it can be done again.
+                if n + 1 < few && n % 3 == 0 {
+                    m.push_stick(FIRE);
+                    wait(&mut m, 30);
+                    assert!(m.bus.ram[0x14] == at && m.bus.ram[0xC000..0xC0C6] == map[..], "level {} back", i + 1);
+                    m.push_stick(stick);
+                    wait(&mut m, 90);
+                }
+            }
+            assert!(row(&m, 24).contains("NOBODY CAN DO IT IN FEWER"), "level {}: {}", i + 1, row(&m, 24));
+            assert_eq!([m.bus.ram[0x2A8], m.bus.ram[0x2A9]], [(i as u8 + 1) / 10, (i as u8 + 1) % 10]);
+            m.push_stick(RIGHT);
+            wait(&mut m, 40);
+            done += 1;
+        }
+        assert_eq!(done, 30);
+        assert!(row(&m, 24).contains("ALL THIRTY"), "{}", row(&m, 24));
+        m.push_stick(FIRE);
+        wait(&mut m, 40);
+        assert_eq!((m.bus.ram[0x12], m.halt_reason()), (0, None));
+    }
+
+    #[test]
+    fn lamplighter_can_be_played_for_minutes_and_keeps_the_best() {
+        use crate::memory::joy::{DOWN, FIRE, LEFT, RIGHT, UP};
+        let mut m = start("Lamplighter");
+        m.port = Some(1);
+        m.joystick.feel = Feel::Tap;
+        wait(&mut m, 60);
+        m.push_stick(FIRE);
+        wait(&mut m, 30);
+        const D: [isize; 4] = [-18, 18, -1, 1];
+        let (mut frames, mut night, mut out) = (0, 0, 0);
+        while m.bus.ram[0x12] != 4 && frames < 60_000 {
+            m.frame();
+            frames += 1;
+            let r = &m.bus.ram;
+            if r[0x12] == 1 {
+                // The count and the town, but for the one that is being lit at this moment.
+                let lit = r[0xC000..0xC0C6].iter().filter(|&&k| k == 2).count();
+                assert!(lit.abs_diff(r[0x15] as usize) < 2, "{lit} lit, not {}", r[0x15]);
+                assert_eq!(r[0xC000..0xC0C6].iter().filter(|&&k| k == 1 || k == 2).count(), r[0x14] as usize);
+            }
+            for s in 0..=r[0x17] as usize { assert!(r[0x12] == 3 || r[0xC000 + r[0x30 + s] as usize] < 4, "{s} is in a house"); }
+            night = night.max(r[0x13]);
+            out += (r[0x12] == 2 && r[0x1D] == 69) as u32;
+            if r[0x12] != 1 || frames % 3 != 0 { continue; }
+            // How far a gust is, in pixels, from half X and line.
+            let far = |x: i32, y: i32| (1..=r[0x17] as usize).map(|g| ((r[0x36 + g] as i32 - x) * 2).abs() + (r[0x3C + g] as i32 - y).abs()).min().unwrap();
+            if r[0x48] > 8 {
+                let (x, y, d) = (r[0x36] as i32, r[0x3C] as i32, D[r[0x42] as usize]);
+                let (dx, dy) = if d.abs() == 1 { (d as i32 * 8, 0) } else { (0, d.signum() as i32 * 16) };
+                if far(x, y) < 48 && far(x + dx, y + dy) < far(x, y) { m.push_stick(FIRE); wait(&mut m, 4); }
+                continue;
+            }
+            // To the nearest dark lamp by the shortest way that no gust is near.
+            let mut at = r[0x30] as usize;
+            if r[0x48] != 0 { at = at.wrapping_add_signed(D[r[0x42] as usize]); }
+            let near = |p: usize| (1..=r[0x17] as usize).map(|g| {
+                let q = r[0x30 + g] as usize;
+                (p % 18).abs_diff(q % 18) + (p / 18).abs_diff(q / 18)
+            }).min().unwrap();
+            // If there is none, to where the gusts are farthest.
+            let (mut goal, mut from) = (None, [None; 198]);
+            for keep in [3, 2] {
+                from = [None; 198];
+                let mut now = std::collections::VecDeque::from([(at, 0)]);
+                let mut safe = (0, None);
+                while let Some((p, n)) = now.pop_front() {
+                    if p != at {
+                        if r[0xC000 + p] == 1 { goal = Some(p); break; }
+                        if near(p) * 3 > safe.0 + n && n < 9 { safe = (near(p) * 3 - n, Some(p)); }
+                    }
+                    for d in 0..4 {
+                        let q = p.wrapping_add_signed(D[d]);
+                        if r[0xC000 + q] < 4 && q != at && from[q].is_none() && near(q) >= keep {
+                            from[q] = Some((p, d));
+                            now.push_back((q, n + 1));
+                        }
+                    }
+                }
+                goal = goal.or(safe.1);
+                if goal.is_some() { break; }
+            }
+            let way = goal.map(|mut p| loop {
+                let (q, d) = from[p].unwrap();
+                if q == at { break d }
+                p = q;
+            });
+            if let Some(d) = way.filter(|&d| d as u8 != r[0x42]) { m.push_stick([UP, DOWN, LEFT, RIGHT][d]); }
+        }
+        let score = |m: &Machine, at: usize| (0..5).fold(0u32, |v, i| v * 10 + m.bus.ram[at + i] as u32);
+        eprintln!("night {night}, {frames} frames, blown out {out} times, score {}", score(&m, 0x2B0));
+        assert!(night >= 3 && score(&m, 0x2B0) > 1000, "night {night}");
+        while m.bus.ram[0x12] == 1 { m.frame(); }
+        wait(&mut m, 20);
+        if m.bus.ram[0x12] == 4 { assert_eq!(score(&m, 0x2A8), score(&m, 0x2B0)); }
         assert_eq!(m.halt_reason(), None);
     }
 
