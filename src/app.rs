@@ -4,6 +4,8 @@
 use std::cell::Cell;
 
 use c64_core::basic::{samples, Trouble};
+use c64_core::art::No;
+use c64_core::easel::{self, Easel, Press};
 use c64_core::disk::{Disk, DiskError, Entry};
 use c64_core::inside::{self, Glance};
 use c64_core::joystick::{Feel, FIRE};
@@ -56,6 +58,8 @@ enum Overlay {
     Pause,
     /// Back in time.
     Rewind,
+    /// Drawing sprites, letters and a screen.
+    Draw,
     Save,
     Load,
     /// C64 keys that the Precursor doesn't have.
@@ -86,6 +90,7 @@ enum Pause {
     Resume,
     Rewind,
     Inside,
+    Draw,
     Save,
     Load,
     Arrows,
@@ -341,6 +346,9 @@ pub struct App {
     stale: bool,
     /// The small pictures of the saved moments, while they are shown.
     small: Vec<Option<Vec<u8>>>,
+    /// What is being drawn, and what to do with it, under the program's name.
+    easel: Option<Box<Easel>>,
+    tip: String,
     /// The moment that the next `d` deletes.
     dropping: Option<usize>,
     /// Somebody wants the picture in colour. The page always does.
@@ -415,6 +423,8 @@ impl App {
             arrow: 0,
             stale: false,
             small: Vec::new(),
+            easel: None,
+            tip: String::new(),
             dropping: None,
             colours: Cell::new(cfg!(target_arch = "wasm32")),
         };
@@ -579,7 +589,7 @@ impl App {
         }
     }
 
-    /// "look" opens the insides, held. "pause", "go", "back" (a tenth of a second,
+    /// "look" opens the insides, held, and "draw" the drawing screen. "pause", "go", "back" (a tenth of a second,
     /// or one step that was taken by hand), and while it is held "step" (an instruction) and "frame".
     #[allow(dead_code)]
     pub fn poke(&mut self, what: &str) -> bool {
@@ -595,6 +605,10 @@ impl App {
                 }
             }
             "look" => self.open_look(),
+            "draw" => {
+                self.go_on();
+                self.open_easel();
+            }
             "back" => {
                 self.pace.hold();
                 if let (Some(p), 0) = (&mut self.past, m.frames % past::EVERY) {
@@ -676,7 +690,7 @@ impl App {
             .map(|i| match i {
                 Item::Import => "Import a program, disk or ROM".into(),
                 Item::Games => "Games by others".into(),
-                Item::Credits => "Who made these, and the licences".into(),
+                Item::Credits => "Who made these, and the licenses".into(),
                 Item::Back => "Back to the programs".into(),
                 Item::Continue => format!("Go on with {}", self.last.and_then(|l| self.name(l)).unwrap_or("the last one")),
                 i => self.name(i).unwrap_or_default().to_string(),
@@ -888,6 +902,7 @@ impl App {
         self.machine = None;
         self.file = None;
         self.close_look();
+        self.tip.clear();
         match &mut self.past {
             Some(p) => p.clear(),
             None if self.roomy => self.past = Past::new(),
@@ -1500,6 +1515,130 @@ impl App {
         self.shown = self.clock.elapsed_ms();
     }
 
+    // ---- drawing -------------------------------------------------------------------
+
+    fn open_easel(&mut self) {
+        let Some(m) = self.machine.as_mut() else { return };
+        m.release_all();
+        let ours = m.takes_drawings();
+        let art = if ours { m.drawings() } else { m.sprites_now() };
+        self.easel = Some(Box::new(Easel::new(art, m.rom_font(), !ours)));
+        self.close_look();
+        self.status.clear();
+        self.overlay = Overlay::Draw;
+        self.draw_easel(true);
+    }
+
+    fn key_easel(&mut self, key: Key) {
+        let press = match key {
+            Key::Up => Press::Up,
+            Key::Down => Press::Down,
+            Key::Left => Press::Left,
+            Key::Right => Press::Right,
+            Key::Enter => Press::Enter,
+            Key::F(n) => Press::F(n),
+            k if k.is_back() => Press::Back,
+            Key::Char(c) => Press::Char(c),
+            _ => return,
+        };
+        let Some(e) = &mut self.easel else { return };
+        let example = key == Key::Char('x') && e.page == easel::Page::Sprites && !e.shapes_only;
+        let page = (e.page, e.rows());
+        if example || !e.press(press) {
+            return self.close_easel(example);
+        }
+        let full = page != (e.page, e.rows());
+        self.draw_easel(full);
+    }
+
+    /// Give the drawings to the program, and go on with it.
+    fn close_easel(&mut self, example: bool) {
+        let (Some(e), Some(m)) = (self.easel.take(), self.machine.as_mut()) else { return };
+        if let Some(p) = self.past.as_mut().filter(|_| e.changed() || example) {
+            p.keep(m); // Rewind undoes it
+        }
+        if e.shapes_only {
+            let at = m.shapes();
+            for i in e.changed_shapes() {
+                if let Some(at) = at[i] {
+                    m.put_shape(at, &e.art.sprites[i].bits);
+                }
+            }
+        } else {
+            let was = m.at_ready();
+            let done = if e.changed() { m.put_drawings(&e.art) } else { Ok(()) };
+            if done == Err(No::LineZero) || done == Err(No::Room) || example && (done.is_err() || !m.put_example(&e.art)) {
+                // Nothing that was drawn gets lost: it stays open.
+                self.status = match done {
+                    Err(no) => no.text(),
+                    _ if e.art.sprites.iter().all(|s| s.is_empty()) => "Draw a sprite first.",
+                    _ => "You have a program already. The two POKE lines above are what it needs.",
+                }
+                .into();
+                self.easel = Some(e);
+                return self.draw_easel(true);
+            }
+            if example {
+                m.command("RUN");
+                self.tip = "The arrows move your sprite. ` stops the program, and LIST shows how it is done.".into();
+            } else if e.changed() {
+                self.tip = if was {
+                    "Your drawings are in the program now: line 0 fetches them, and they lie from line 60000 on. RUN shows them.".into()
+                } else {
+                    "Your drawings are in the program, and it started again with them.".into()
+                };
+            }
+        }
+        self.pace.go(self.clock.elapsed_ms());
+        self.go_on();
+        self.draw_running();
+    }
+
+    fn draw_easel(&mut self, full: bool) {
+        let Some(e) = &self.easel else { return };
+        let mut sheet = Sheet::new();
+        e.draw(&mut sheet);
+        let (s, size, top) = (&self.screen, self.screen.size(), ROW + 6);
+        if full {
+            self.on_screen = None;
+            s.clear();
+            self.painter.wiped(true);
+            let mut x = 6;
+            for (page, name) in [(easel::Page::Sprites, "sprites"), (easel::Page::Letters, "letters"), (easel::Page::Screen, "screen")] {
+                if !e.shapes_only || page == e.page {
+                    s.text_in(Point::new(x + 4, 3), Point::new(x + 70, 3 + ROW), GlyphStyle::Small, name);
+                    if page == e.page {
+                        s.frame(Point::new(x, 2), Point::new(x + 52, 1 + ROW), 1);
+                    }
+                }
+                x += 60;
+            }
+        }
+        put(s, &mut self.painter, &sheet.bits, top, 1);
+        let bold = s.line_height(GlyphStyle::Bold);
+        let y = top + e.rows() as isize + 4;
+        let line = |y, style, text: &str| {
+            s.fill(Point::new(0, y), Point::new(size.x - 1, y + bold - 1), PixelColor::Light);
+            s.text_in(Point::new(6, y), Point::new(size.x - 1, y + bold), style, text);
+        };
+        line(y, GlyphStyle::Bold, &e.title());
+        // The words change with the sprite and its colours.
+        let help = if self.status.is_empty() { e.help() } else { format!("{}\n\n{}", self.status, e.help()) };
+        let bottom = size.y - s.line_height(GlyphStyle::Small) - 6;
+        if full || self.under.first() != Some(&help) {
+            s.fill(Point::new(0, y + bold + 2), Point::new(size.x - 1, bottom - 1), PixelColor::Light);
+            s.para(y + bold + 4, bottom, GlyphStyle::Small, &help);
+            self.under = vec![help];
+        }
+        self.status.clear();
+        if full {
+            s.footer(e.hint());
+            self.flush_page();
+        } else {
+            self.screen.flush();
+        }
+    }
+
     // ---- saved moments -------------------------------------------------------------
 
     fn open_moments(&mut self, save: bool) {
@@ -1969,7 +2108,7 @@ impl App {
     // ---- pause menu ------------------------------------------------------------
 
     fn pause_items(&self) -> Vec<Pause> {
-        let mut v = vec![Pause::Resume, Pause::Rewind, Pause::Inside, Pause::Save, Pause::Load, Pause::Arrows];
+        let mut v = vec![Pause::Resume, Pause::Rewind, Pause::Inside, Pause::Draw, Pause::Save, Pause::Load, Pause::Arrows];
         if self.stick != Stick::Keys {
             v.extend([Pause::Feel, Pause::Autofire]);
         }
@@ -1991,6 +2130,7 @@ impl App {
                     Pause::Resume => "Go on".into(),
                     Pause::Rewind => "Rewind (r)".into(),
                     Pause::Inside => "Look inside (i)".into(),
+                    Pause::Draw => "Draw (d)".into(),
                     Pause::Save => "Save this moment (s)".into(),
                     Pause::Load => "Go to a saved moment (l)".into(),
                     Pause::Arrows => format!("Arrows: {}", self.stick.name()),
@@ -2001,14 +2141,14 @@ impl App {
                     Pause::Warp => format!("As fast as it can: {}", on(self.warp)),
                     Pause::Below => format!("Voices and sprites: {}", if self.below { "shown" } else { "hidden" }),
                     Pause::Sound => format!("Sound: {}", self.loud.name()),
-                    Pause::Picture => format!("Greys: {}", self.style_now().name()),
+                    Pause::Picture => format!("Grays: {}", self.style_now().name()),
                     Pause::Size => format!("Picture: {}", if self.tall { "twice as tall" } else { "true shape" }),
                     Pause::Reset => "Reset, memory stays".into(),
                     Pause::Restart => "Start again from the beginning".into(),
                     Pause::Leave => "Back to the programs".into(),
                 })
                 .collect(),
-            Overlay::Save | Overlay::Load | Overlay::Rewind => Vec::new(),
+            Overlay::Save | Overlay::Load | Overlay::Rewind | Overlay::Draw => Vec::new(),
             Overlay::Keys => (1..=8)
                 .map(|n| format!("F{n}"))
                 .chain(EXTRA_KEYS.iter().map(|k| k.0.to_string()))
@@ -2044,13 +2184,17 @@ impl App {
                 }
                 .into(),
                 Some(Pause::Picture) => match self.style_now() {
-                    Style::Lines => "Greys are lines. Quick, and good for most games.",
-                    Style::Solid => "No greys. The quickest, with the clearest shapes.",
-                    Style::Dots => "Greys are dots. The finest picture, but slow when much of it moves.",
+                    Style::Lines => "Grays are lines. Quick, and good for most games.",
+                    Style::Solid => "No grays. The quickest, with the clearest shapes.",
+                    Style::Dots => "Grays are dots. The finest picture, but slow when much of it moves.",
                 }
                 .into(),
                 Some(Pause::Rewind) => "Go back in time, up to a minute, and play on from there.".into(),
                 Some(Pause::Inside) => "Stop the program and see what the chips do, line by line and byte by byte. It can run on while you look.".into(),
+                Some(Pause::Draw) if self.machine.as_ref().is_some_and(|m| m.takes_drawings()) => {
+                    "Sprites, letters and a screen of your own. They go into your BASIC program as lines, and are saved with it.".into()
+                }
+                Some(Pause::Draw) => "The program's own sprites. Change one, and it goes on with yours.".into(),
                 Some(Pause::Below) => "The three voices and the eight sprites, live, where there is room for them.".into(),
                 Some(Pause::Sound) => "The voices of the C64's sound chip. It never gets louder than this app allows.".into(),
                 Some(Pause::Warp) => "For waiting out a slow part.".into(),
@@ -2081,10 +2225,11 @@ impl App {
         let n = self.overlay_labels().len();
         match key {
             Key::Up | Key::Down => self.over.step(if key == Key::Up { -1 } else { 1 }, n, self.visible_rows),
-            Key::Char(c @ ('i' | 'r' | 's' | 'l')) if self.overlay == Overlay::Pause => {
+            Key::Char(c @ ('i' | 'r' | 's' | 'l' | 'd')) if self.overlay == Overlay::Pause => {
                 self.pause_pick(match c {
                     'i' => Pause::Inside,
                     'r' => Pause::Rewind,
+                    'd' => Pause::Draw,
                     's' => Pause::Save,
                     _ => Pause::Load,
                 })
@@ -2155,6 +2300,10 @@ impl App {
             }
             Pause::Rewind => {
                 self.open_rewind();
+                return;
+            }
+            Pause::Draw => {
+                self.open_easel();
                 return;
             }
             Pause::Save | Pause::Load => self.open_moments(p == Pause::Save),
@@ -2288,6 +2437,7 @@ impl App {
     fn key(&mut self, key: Key) -> Action {
         match self.mode {
             _ if self.overlay == Overlay::Rewind => self.key_rewind(key),
+            _ if self.overlay == Overlay::Draw => self.key_easel(key),
             _ if matches!(self.overlay, Overlay::Save | Overlay::Load) => self.key_moments(key),
             _ if self.overlay != Overlay::None => {
                 self.key_overlay(key);
@@ -2422,6 +2572,7 @@ impl App {
     fn draw_overlay(&mut self) {
         match self.overlay {
             Overlay::Rewind => return self.draw_rewind(true),
+            Overlay::Draw => return self.draw_easel(true),
             Overlay::Save | Overlay::Load => return self.draw_moments(true),
             _ => {}
         }
@@ -2446,7 +2597,7 @@ impl App {
     fn draw_credits(&mut self) {
         self.screen.clear();
         let top = self.screen.header("Games by others");
-        let hint = if self.page + 1 < CREDITS { "↓ licence · Backspace back" } else { "↑ makers · Backspace back" };
+        let hint = if self.page + 1 < CREDITS { "↓ license · Backspace back" } else { "↑ makers · Backspace back" };
         let bottom = self.screen.footer(hint);
         let games = || GAMES.iter().filter_map(|&i| Some((BUILTINS[i].name, BUILTINS[i].by?)));
         let mut y = top + 2;
@@ -2460,7 +2611,7 @@ impl App {
                         Malecki, its music player by Lasse Oorni. They aren't Commodore's or this app's makers' work.";
             self.screen.para(y, bottom, GlyphStyle::Small, more);
         } else {
-            let mut text = String::from("MIT licence\n");
+            let mut text = String::from("MIT license\n");
             for (name, by) in games().filter(|(_, by)| by.licence == Licence::Mit) {
                 text += &format!("{name}: {}\n", by.copyright);
             }
@@ -2536,7 +2687,7 @@ impl App {
         // If BASIC stopped at something, what it means goes first.
         let advice = self.machine.as_ref().and_then(|m| m.advice());
         self.told = self.machine.as_ref().and_then(|m| m.trouble());
-        let about = advice.as_deref().unwrap_or(about);
+        let about = advice.as_deref().unwrap_or(if self.tip.is_empty() { about } else { &self.tip });
         self.screen.footer(if self.warp { "F4 menu · as fast as it can" } else { "F4 menu" });
         self.draw_stick();
         let over = self.ending();

@@ -18,11 +18,13 @@
 //! * [`rom_stub`], [`kernal`]: original stand-ins for the font and the KERNAL
 //!   (no Commodore ROMs inside)
 
+pub mod art;
 pub mod basic;
 pub mod calm;
 pub mod cia;
 pub mod cpu;
 pub mod disk;
+pub mod easel;
 pub mod files;
 pub mod inside;
 pub mod joystick;

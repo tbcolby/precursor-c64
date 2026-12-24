@@ -971,10 +971,10 @@ impl Vic {
         let (r11, r16) = (self.registers[0x11], self.registers[0x16]);
         match (r11 & 0x40 != 0, r11 & 0x20 != 0, r16 & 0x10 != 0) {
             (false, false, false) => "text",
-            (false, false, true) => "multicolour text",
+            (false, false, true) => "multicolor text",
             (false, true, false) => "bitmap",
-            (false, true, true) => "multicolour bitmap",
-            (true, false, false) => "extended colour text",
+            (false, true, true) => "multicolor bitmap",
+            (true, false, false) => "extended color text",
             _ => "none",
         }
     }

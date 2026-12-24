@@ -1,6 +1,6 @@
 [package]
 name = "c64"
-version = "0.6.0"
+version = "0.7.0"
 authors = ["Tyler Colby"]
 edition = "2021"
 description = "C64 emulator for Precursor: raster-line VIC-II with sprites, CIAs, joysticks, disk images, saved states"

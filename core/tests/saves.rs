@@ -70,3 +70,26 @@ fn a_basic_program_goes_on_in_its_loops() {
         assert_eq!(String::from_utf8_lossy(&text).trim_end(), "KEPT 80200", "{name}");
     }
 }
+
+/// A program with a sprite, a letter and a screen, while its sprite could be moved.
+#[test]
+fn drawings_are_in_a_saved_place() {
+    let all: Vec<_> = saves().into_iter().filter(|(n, _)| n.ends_with("-drawn")).collect();
+    assert!(!all.is_empty());
+    for (name, state) in all {
+        let mut m = Machine::new();
+        m.load_state(&state).unwrap_or_else(|e| panic!("{name}: {e}"));
+        m.port = Some(1);
+        let mut art = m.drawings();
+        assert!(art.sprites[0].bits == [0xA5; 63] && art.letters.len() == 1 && art.screen.signs[500..505] == [4, 18, 1, 23, 14], "{name}");
+        let x = m.peek(0xD000);
+        m.push_stick(8);
+        (0..60).for_each(|_| m.frame());
+        assert!(m.peek(0xD000) > x, "{name}");
+        // Changed, it starts again with the new one.
+        art.sprites[0].bits[0] = 1;
+        m.put_drawings(&art).unwrap();
+        (0..150).for_each(|_| m.frame());
+        assert!(!m.at_editor() && m.bus.ram[14336] == 1, "{name}");
+    }
+}

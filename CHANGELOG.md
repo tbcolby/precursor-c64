@@ -1,5 +1,16 @@
 # Changes
 
+## 0.7.0: Draw your own
+
+- **Draw sprites, letters and a screen, and your BASIC program has them.** F4, then d. When you are done, the drawings are lines of the program: line 0 fetches them, and they lie from line 60000 on, in plain BASIC that you can list and read. SAVE keeps them with it. If the program was running, it starts again with them.
+- **Sprites:** eight, in one color or three, on a grid with each dot large. Draw while you move, push, mirror, turn over, copy, and undo as far back as you like. On the right are all eight in their real size.
+- **Letters:** all 128, with the new look side by side as a pattern.
+- **Screens:** type on it, or pick from all 256 signs. The background, the border and 16 colors.
+- **x writes a small program** that moves your sprite with the arrows, if you have none yet.
+- **Change the sprites of a game while it runs.** In the games and in programs you import, d opens the shapes that are on the screen at that moment, and the game goes on with yours. They are as before when you start it again.
+- Words are in American spelling now, in the app, on the C64's screen and here.
+- Places saved with 0.1.0 to 0.6.0 open.
+
 ## 0.6.0: Rewind
 
 - **Go back in time.** F4, then r. Hold the left arrow and the program runs backwards, picture by picture, up to about a minute. Enter plays on from there, as if what came after had never been. Backspace goes back to now.
@@ -24,14 +35,14 @@
 
 ## 0.4.0: Exact enough
 
-- **Cycle by cycle where it matters.** The machine worked line by line. Now a colour, a mode or a scroll value that changes in the middle of a line changes right there, 8 pixels at a time, and the processor waits for the picture chip in the same cycle as on a C64: it can finish its writes, and stops at the first read. Interrupts are noticed at the right instruction.
+- **Cycle by cycle where it matters.** The machine worked line by line. Now a color, a mode or a scroll value that changes in the middle of a line changes right there, 8 pixels at a time, and the processor waits for the picture chip in the same cycle as on a C64: it can finish its writes, and stops at the first read. Interrupts are noticed at the right instruction.
 - **Open borders.** A program that opens the border, at the sides or at the top and bottom, has it open, with sprites in it. The picture then has 48 more lines.
-- **The well-known tricks work:** a new row of colours on every line (FLI, with its three bad cells at the left), rows put off or asked for late, which moves the screen sideways, and sprites used again on the next line.
+- **The well-known tricks work:** a new row of colors on every line (FLI, with its three bad cells at the left), rows put off or asked for late, which moves the screen sideways, and sprites used again on the next line.
 - **No edges:** a sunset at sea that goes on past the edges of the picture, in 210 lines of code counted to the cycle. Eight sprites, five times each. Space puts the border back.
-- A border in the colour of the background is now painted like it, so it can't be seen.
+- A border in the color of the background is now painted like it, so it can't be seen.
 - All this costs work: a picture takes about a third longer to work out than in 0.3.0, and No edges nearly three times as long as Rooftops, measured on a computer. Not measured on a Precursor, where No edges may drop pictures.
 - Tested against how the chips are documented, and with our own programs. Demos by others haven't been tried.
-- Still not exact: colours change in steps of 8 pixels, a timer starts two cycles early, and a sprite that is moved while it is being drawn can look different.
+- Still not exact: colors change in steps of 8 pixels, a timer starts two cycles early, and a sprite that is moved while it is being drawn can look different.
 - The bars of the raster show now change before the picture begins. Where they did showed as soon as the machine was exact.
 - Places saved with 0.1.0 to 0.3.0 open.
 
@@ -39,7 +50,7 @@
 
 - **The machine says READY, without anybody's ROM.** This BASIC was written from scratch, from how the language is documented to behave. Type a program, run it, stop it, change it, save it.
 - **The whole language:** numbers and texts, arrays, loops, subroutines, functions of your own, READ and DATA, INPUT and GET, files on the disk, PEEK, POKE, WAIT, SYS and USR. Words can be shortened as usual, `?` is PRINT. Programs lie in memory as documented, so BASIC programs written for the C64 run and look after themselves as they are used to.
-- **An editor on the screen:** go up with the arrows, change a line where it stands, press Enter. A line can have two rows, and in quotes the cursor keys and colours are written down for later.
+- **An editor on the screen:** go up with the arrows, change a line where it stands, press Enter. A line can have two rows, and in quotes the cursor keys and colors are written down for later.
 - **It says what is wrong.** "DIVIDED BY ZERO IN 40" on the C64's screen, and under it, in a sentence, what that means and what to do.
 - **F1 lists and F2 runs** at READY, ` stops.
 - **A disk with six short programs** to read and change: Guess, Waves, Piano, Ball, Tiles and Lander. What you save is on it the next time.
@@ -54,10 +65,10 @@
 - **The sound chip plays.** All three voices, the four waves and the ways they mix, ring and sync, and the filter, out of the loudspeaker or the headphones. "Sound" in the pause menu is off, quiet, normal or loud, and is remembered. A limiter keeps every program below a fixed level, and sound comes and goes softly.
 - **Tune box:** seven tunes written for this app, and a piano that shows what the three voices play. 1 to 7 pick a tune, Space the next.
 - **Our own programs have music and effects.** Rooftops runs to a tune, Swarm marches faster as it thins out, Maze plays the dice that draw it, and every drop in Rain that lands is a note.
-- **And colours.** They were white on black, now they use the C64's sixteen. Precursor can't show them, so there they look as crisp as before, but the picture for the web page does.
+- **And colors.** They were white on black, now they use the C64's sixteen. Precursor can't show them, so there they look as crisp as before, but the picture for the web page does.
 - **Voices and sprites, live, under the picture:** how loud each voice is, its note and its shape, and which of the eight sprites are on. The pause menu hides them.
 - Maze draws more slowly, so that you can watch it.
-- For whoever shows the machine from outside: a shelf of programs, the picture in colour, the sound, what every chip is doing, and pause, go, one step, one frame. A machine that is held stays held when the page is painted again.
+- For whoever shows the machine from outside: a shelf of programs, the picture in color, the sound, what every chip is doing, and pause, go, one step, one frame. A machine that is held stays held when the page is painted again.
 - Fixed: a bitmap picture was not black between its lines when the chip rests, as it is on a C64.
 - Sound costs about a quarter more work than the pictures and the processor alone, measured on a computer. Not measured on a Precursor.
 - Places saved with 0.1.0 open. The programs in them go on as they were then, without the new sounds.

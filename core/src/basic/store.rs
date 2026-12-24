@@ -373,7 +373,7 @@ impl Machine {
 
     /// Put a line in the program, in place of the one with that number. An
     /// empty one only takes it away.
-    pub(super) fn store_line(&mut self, n: u16, code: &[u8]) -> Done {
+    pub(crate) fn store_line(&mut self, n: u16, code: &[u8]) -> Done {
         if code.len() + 5 > LINE_MOST {
             return Err(TextTooLong);
         }

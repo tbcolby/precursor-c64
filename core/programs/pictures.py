@@ -358,9 +358,9 @@ def ball():
         v+=[r>>16,r>>8&255,r&255]
     return v+[0]
 EIGHT='\n'.join(f' lda bx+{n},y\n sta $d0{2*n:02x}\n lda by+{n},y\n sta $d0{2*n+1:02x}' for n in range(8))
-WORDS=('HELLO FROM A COMMODORE 64 THAT FITS IN A POCKET...   UP THERE ARE THREE COLOUR BARS, A NEW '
+WORDS=('HELLO FROM A COMMODORE 64 THAT FITS IN A POCKET...   UP THERE ARE THREE COLOR BARS, A NEW '
  'BACKGROUND ON EVERY LINE...   IN THE MIDDLE TWENTY-FOUR SPRITES, THOUGH THE CHIP HAS EIGHT...   AND THIS ROW '
- 'SCROLLS BY PIXELS WHILE THE REST STANDS STILL...   THE TUNE IS COPPER WIRE, AND ITS THREE VOICES ARE ALL THE SOUND CHIP HAS...            ')
+ 'SCROLLS BY PIXELS WHILE THE REST STANDS STILL...   THE TUNE IS COPPER WIRE, AND ITS THREE VOICES ARE ALL THE SOUND CHIP HAS...             ')
 EIGHTCO='\n'.join(f' lda ballco+{n},y\n sta $d0{0x27+n:02x}' for n in range(8))
 raster=source('raster',player=player(['wire']),eightco=EIGHTCO,eight=EIGHT,words=scr(WORDS),sin=by([round(24-24*math.cos(i*math.tau/256)) for i in range(256)]),sprites=by(ball()))
 

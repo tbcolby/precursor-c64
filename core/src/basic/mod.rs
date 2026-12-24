@@ -200,6 +200,20 @@ impl Machine {
         self.cpu.pc = READY;
     }
 
+    pub(crate) fn has_our_basic(&self) -> bool { self.mode == RomMode::Stub }
+
+    /// As with RUN/STOP, but at once, and to the prompt.
+    pub(crate) fn stop_basic(&mut self) {
+        self.basic.debt = 0;
+        self.report(Stopped);
+        for _ in 0..200 {
+            if self.at_ready() {
+                break;
+            }
+            self.run_cycles(500);
+        }
+    }
+
     fn ready(&mut self) {
         self.files.deselect(self.disk.as_mut());
         if !self.direct() {

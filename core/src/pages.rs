@@ -104,9 +104,9 @@ impl Sheet {
     }
 }
 
-const COLOURS: [&str; 16] = [
-    "black", "white", "red", "cyan", "purple", "green", "blue", "yellow", "orange", "brown", "light red", "dark grey", "grey", "light green",
-    "light blue", "light grey",
+pub(crate) const COLOURS: [&str; 16] = [
+    "black", "white", "red", "cyan", "purple", "green", "blue", "yellow", "orange", "brown", "light red", "dark gray", "gray", "light green",
+    "light blue", "light gray",
 ];
 
 /// What the picture chip's registers do, in a word or two.
@@ -124,13 +124,13 @@ fn register(addr: u16) -> &'static str {
             0x19 => "interrupt seen",
             0x1A => "interrupts wanted",
             0x1B => "sprites behind", // lint-allow(esc-key): a register, not a key
-            0x1C => "sprites in four colours",
+            0x1C => "sprites in four colors",
             0x1D => "sprites twice as wide",
             0x20 => "border",
             0x21 => "paper",
             0x22..=0x24 => "another paper",
-            0x25 | 0x26 => "sprites' shared colour",
-            0x27..=0x2E => "sprite's colour",
+            0x25 | 0x26 => "sprites' shared color",
+            0x27..=0x2E => "sprite's color",
             _ => "picture chip",
         },
         0xD400..=0xD7FF => match addr & 31 {
@@ -139,7 +139,7 @@ fn register(addr: u16) -> &'static str {
             r @ 0..=20 => ["pitch", "pitch", "pulse width", "pulse width", "shape and gate", "attack, decay", "sustain, release"][r as usize % 7],
             _ => "sound chip",
         },
-        0xD800..=0xDBFF => "a colour",
+        0xD800..=0xDBFF => "a color",
         0xDC00..=0xDCFF => "keys, joysticks, clock 1",
         _ => "bank, clock 2",
     }
@@ -272,7 +272,7 @@ impl Look {
                 let bit = |reg: usize| r[reg] >> n & 1 != 0;
                 let p = v.pointer(&m.bus.ram, n);
                 let mut how = vec![COLOURS[r[0x27 + n] as usize & 15]];
-                let marks = [(0x1C, "four colours"), (0x1D, "twice as wide"), (0x17, "twice as tall"), (0x1B, "behind the picture")];
+                let marks = [(0x1C, "four colors"), (0x1D, "twice as wide"), (0x17, "twice as tall"), (0x1B, "behind the picture")];
                 how.extend(marks.iter().filter(|(reg, _)| bit(*reg)).map(|x| x.1));
                 let shape = v.bank | (p as usize) << 6;
                 vec![
@@ -654,7 +654,7 @@ fn region(m: &Machine, at: u16) -> String {
     }
     if !m.bus.is_ram(at) {
         return match at {
-            0xD800..=0xDBE7 => format!("Colour: row {}, column {}", (a - 0xD800) / 40, (a - 0xD800) % 40),
+            0xD800..=0xDBE7 => format!("Color: row {}, column {}", (a - 0xD800) / 40, (a - 0xD800) % 40),
             0xD000..=0xDFFF => format!("A chip: {}", register(at)),
             0xA000..=0xBFFF => "BASIC, read only".into(),
             _ => "KERNAL, read only".into(),

@@ -49,7 +49,7 @@ pub enum Licence {
 impl Licence {
     pub fn name(self) -> &'static str {
         match self {
-            Licence::Mit => "MIT licence",
+            Licence::Mit => "MIT license",
             Licence::Unlicense => "Unlicense, public domain",
         }
     }
@@ -196,7 +196,7 @@ pub static BUILTINS: &[Builtin] = &[
     },
     Builtin {
         name: "Raster show",
-        about: "Colour bars, twenty-four sprites from a chip that has eight, and a line of text that glides by.",
+        about: "Color bars, twenty-four sprites from a chip that has eight, and a line of text that glides by.",
         keys: "Nothing to press, just watch",
         prg: include_bytes!("../programs/raster.prg"),
         best: None,

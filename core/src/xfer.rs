@@ -100,7 +100,7 @@ struct Session<'a> {
 impl Session<'_> {
     fn stopped(&self) -> Option<String> {
         if self.control.cancelled.load(SeqCst) {
-            return Some("Cancelled.".into());
+            return Some("Canceled.".into());
         }
         (Instant::now() >= self.end).then(|| "No whole file came in time. Nothing was stored.".into())
     }
@@ -386,7 +386,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(2500));
                 drop(s);
             });
-            assert_eq!(r, Err("Cancelled.".into()));
+            assert_eq!(r, Err("Canceled.".into()));
             let whole = Duration::from_millis(500);
             let (r, _) = over_tcp(Limits { whole, idle: Duration::from_secs(8), ..quick() }, |at, _| {
                 let s = talk(at);

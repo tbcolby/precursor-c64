@@ -2,7 +2,7 @@
 
 A Commodore 64 emulator for [Precursor](https://precursor.dev), built on `precursor-appkit`. It runs PAL machines at full speed on Precursor's one-bit display: sprites, raster interrupts, smooth scrolling, all the picture modes, joysticks, sound, disk images and saved states. It draws a line at a time, and goes cycle by cycle where a program changes something in the middle of one, so split lines and open borders work.
 
-Nine original programs, a BASIC and six games by other people are built in and run straight away. No Commodore ROMs are included. The BASIC was written for this app, from the documented behaviour of the language.
+Nine original programs, a BASIC and six games by other people are built in and run straight away. No Commodore ROMs are included. The BASIC was written for this app, from the documented behavior of the language.
 
 Not tested on a real device, and nobody has heard its sound on one. The speeds below were measured on an emulated Precursor.
 
@@ -15,7 +15,7 @@ Not tested on a real device, and nobody has heard its sound on one. The speeds b
 | Snake | Arrows or w a s d. An apple is 10 points, every ten apples it gets faster, and a hundred apples win. The best score is kept |
 | Tune box | Seven tunes for the sound chip, and a piano that shows what its three voices play. 1 to 7 pick one, Space the next |
 | No edges | A sunset at sea without a border around it: the ships sail on where a C64's picture normally ends. Space puts the border back |
-| Raster show | Colour bars, 24 sprites from a chip that has eight, and a line of text that scrolls by pixels |
+| Raster show | Color bars, 24 sprites from a chip that has eight, and a line of text that scrolls by pixels |
 | Plasma | Four sine waves added together, in 65 patterns of dots |
 | Maze | Two curved tiles picked at random that always join up. Any key swaps curves for diagonals |
 | Rain | Letters falling down forty columns |
@@ -45,7 +45,7 @@ The six programs on the disk are in `core/programs/basic`. What you save is kept
 
 Six games by other people come with the app, under "Games by others" on the menu. They are unchanged: the app has the files as their makers released them, packed. Thank you to all of them.
 
-| Game | By | Licence | From |
+| Game | By | License | From |
 |---|---|---|---|
 | Gladsheim | troydtaylor | [MIT](core/games/gladsheim.LICENSE) | [github.com/troydtaylor/gladsheim](https://github.com/troydtaylor/gladsheim), v1.1, `GLADSHEIM` from `gladsheim-nomusic.d64` |
 | Dreadcastle | Eric A. Norton | [MIT](core/games/dreadcastle.LICENSE) | [github.com/codeEbooks/Dreadcastle_C64](https://github.com/codeEbooks/Dreadcastle_C64), commit fba4346, `releases/dreadcastle-1.2.prg` |
@@ -54,7 +54,7 @@ Six games by other people come with the app, under "Games by others" on the menu
 | 2048 | Martin Grap | [MIT](core/games/2048.LICENSE) | [github.com/rmsk2/c64_2048](https://github.com/rmsk2/c64_2048), 1.7, `T2048` from `t2048.d64` |
 | A Day in the Life of a Teleporter | zeha/drwuro | [Unlicense](core/games/teleporter.LICENSE) | [github.com/drwuro/teleporter64](https://github.com/drwuro/teleporter64), 1.0, `teleporter64.prg` |
 
-T-Rex 64 names Zuza Malecka, Ola Malecka and Maciej Malecki for its graphics, and Lasse Oorni for the routine that plays its music. The app shows makers and licences too, on the last lines of the same menu.
+T-Rex 64 names Zuza Malecka, Ola Malecka and Maciej Malecki for its graphics, and Lasse Oorni for the routine that plays its music. The app shows makers and licenses too, on the last lines of the same menu.
 
 SHA-256 of the files in `core/games`:
 
@@ -79,7 +79,7 @@ While a program runs:
 
 | Key | Does |
 |---|---|
-| F4 | Pauses and opens the menu: rewind (r), look inside (i), save this moment (s), go to a saved one (l), joystick, other C64 keys, speed, picture, resets, back to the programs |
+| F4 | Pauses and opens the menu: rewind (r), look inside (i), draw (d), save this moment (s), go to a saved one (l), joystick, other C64 keys, speed, picture, resets, back to the programs |
 | F3 | Changes what the arrows and Space are: joystick 2, joystick 1, or the C64's own keys |
 | Arrows, Space | The joystick and its fire button, or cursor keys and space |
 | F1, F2 | The C64's F1 and F3. The menu has all eight |
@@ -103,7 +103,7 @@ F4, then i, stops the program and shows what is inside. 1 to 7 turn the pages, i
 | Page | What it shows | b stops when |
 |---|---|---|
 | 1 code | The registers and the next instructions. Up and Down mark one | the marked instruction is next |
-| 2 beam | One picture as the chip draws it: 312 lines of 63 cycles. Black: a write to a chip (thin: sound and clocks). Grey: the processor waits for the picture chip. A short upright mark: an interrupt. On the right, the same lines of the picture. Left and Right go to the next line with writes | the beam gets to that line. t: an interrupt comes |
+| 2 beam | One picture as the chip draws it: 312 lines of 63 cycles. Black: a write to a chip (thin: sound and clocks). Gray: the processor waits for the picture chip. A short upright mark: an interrupt. On the right, the same lines of the picture. Left and Right go to the next line with writes | the beam gets to that line. t: an interrupt comes |
 | 3 sprites | All eight shapes, where they are, and their registers in words. A line under a sprite: it is on | it changes. t: it touches something |
 | 4 memory | All 64 KB, a dot for each byte that isn't 0. Large dots changed in the last second. The bytes at the mark as numbers and as signs of the font. s goes to the screen, c to the code | the byte changes |
 | 5 sound | The three waves, as high as they are loud, their notes, envelopes and filter. x silences one, for you alone | it begins a note |
@@ -113,6 +113,23 @@ F4, then i, stops the program and shows what is inside. 1 to 7 turn the pages, i
 While it is stopped, Enter does one instruction (on the BASIC page one line of BASIC) and n runs to the end of the picture. On the code page Left undoes that. Stops stay when you leave the pages, and bring them back when something happens. A program with stops set is run one instruction at a time, which is slower: heavy ones may not reach full speed on a Precursor.
 
 With your own ROMs, the BASIC page works on the same places in memory. That is untested, for want of a ROM.
+
+## Drawing
+
+F4, then d, opens the drawing screen. In the app's BASIC it has three pages, and F1 turns them. Backspace (F4 on the screen page) goes back, and what you drew goes into the program.
+
+| Page | Keys |
+|---|---|
+| Sprites | 1 to 8 pick one. c changes the color, m switches between one color and three, n is the next of three pens, x writes a program that moves the sprite |
+| Letters | g and then a key goes to that letter, comma and period to the one before and after, o brings back the old look |
+| Both | Arrows move, Space sets or clears a dot, p draws while you move. w a s d push, f mirrors, v turns upside down, e empties, y copies, t puts the copy down, u undoes |
+| Screen | Type. Enter opens all 256 signs, F3 puts down the last one from there again, F2 is the next color. Among the signs, F2 changes the background, F3 the border, e empties the screen, u undoes |
+
+The drawings are ordinary BASIC. Line 0 sets memory aside and calls line 60001, which copies sprites to 14336 and letters to 12288, and prints the screen; `GOSUB 62000` prints it again. They find their DATA by a marker and put the DATA pointer back, so your own READ and DATA work as if they weren't there. Fetching takes a moment: 0.7 seconds for each sprite, 0.2 for each letter, up to 2 for a screen. Your program needs to leave line 0 and the lines from 60000 on alone, and has 10 KB together with its drawings and variables. All eight sprites, half the letters and a full screen take under 7 KB of that. The app says so when they don't fit, and keeps what you drew on the screen.
+
+To show the first sprite: `POKE 53269,1`, then `POKE 53248,X` and `POKE 53249,Y` for its place. The page has the numbers for the others.
+
+In other programs d opens the sprites that the picture chip shows at that moment, only their shapes. What you change is in the program's memory at once, and lasts until it loads or unpacks that shape again. A figure that moves has several shapes, and you change the one you see. With your own ROMs this is all that d does.
 
 ## Going back
 
@@ -125,7 +142,7 @@ Best scores and what is on the disk stay as they are. On the code page of Look i
 ## What works
 
 - **Processor:** all legal 6502 instructions and the undocumented ones with a known, stable result, decimal mode, page-crossing times, IRQ and NMI. An opcode that locks up a real C64 stops the program, and the screen says so.
-- **Picture chip (VIC-II):** text, multicolour text, extended colour, both bitmap modes, smooth scrolling both ways, 38 columns and 24 rows, the four memory banks, raster interrupts, badlines and sprites that take time from the processor. Eight sprites with multicolour, both expansions, priorities, use on several lines, and both kinds of collisions with their interrupts.
+- **Picture chip (VIC-II):** text, multicolor text, extended color, both bitmap modes, smooth scrolling both ways, 38 columns and 24 rows, the four memory banks, raster interrupts, badlines and sprites that take time from the processor. Eight sprites with multicolor, both expansions, priorities, use on several lines, and both kinds of collisions with their interrupts.
 - **Timing inside a line:** a register that changes in the middle of a line counts from there on, in steps of 8 pixels. When the chip fetches a row or sprites the processor finishes its writes and waits at its first read. That is enough for borders opened at the sides, the top and the bottom, for FLI pictures, for rows that are put off or asked for late, and for sprites used on line after line.
 - **Timers and ports (both CIAs):** timers once, repeating and chained, time of day clock with alarm, keyboard, both joysticks, NMI from the second chip and RESTORE.
 - **Sound chip (SID):** three voices with triangle, saw, pulse and noise, mixed waves (worked out, not measured from a chip), ring modulation, sync, envelopes with the chip's own curve, and the filter: low, band and high pass with resonance. 8000 samples a second, one channel, from a model that runs four times as fast. Oscillator 3 and envelope 3 can be read. Paddles and the external input can't.
@@ -142,25 +159,25 @@ Under the picture are the three voices (how loud, which note, what shape) and th
 
 ## The picture
 
-The whole 320x200 picture is shown with some of its border. When a program opens the border, 24 more lines appear above and below (not when it is twice as tall). It is shown one C64 pixel to one Precursor pixel, or twice as tall. Sixteen colours become black and white by brightness, in one of three styles: lines, dots, or no greys. Each built-in program starts with the style that suits it, until you pick one. Text keeps its contrast: dark backgrounds are black, letters are solid, and when two colours next to each other would look the same, one of them gives way.
+The whole 320x200 picture is shown with some of its border. When a program opens the border, 24 more lines appear above and below (not when it is twice as tall). It is shown one C64 pixel to one Precursor pixel, or twice as tall. Sixteen colors become black and white by brightness, in one of three styles: lines, dots, or no grays. Each built-in program starts with the style that suits it, until you pick one. Text keeps its contrast: dark backgrounds are black, letters are solid, and when two colors next to each other would look the same, one of them gives way.
 
 No flashing: when a quarter of the picture or more would change between light and dark more than three times in a second, the app holds the picture until that is over. This also covers programs you import. It follows the usual guideline for flashes, but it is not a medical safeguard.
 
 ## Speed
 
-Measured with 0.5.0 on an emulated Precursor at 100 MHz, over ten seconds with sound:
+Measured with 0.7.0 on an emulated Precursor at 100 MHz, over ten seconds with sound:
 
 | | Pictures shown a second | Processor used |
 |---|---|---|
-| Rooftops, running | 17 | 86% |
-| Swarm | 19 | 89% |
-| BASIC, filling the screen with letters | 15 | 71% |
-| Tune box | 19 | 76% |
-| Plasma | 18 | 92% |
-| No edges | 8 | 97% |
-| Raster show | 8 | 97% |
+| Rooftops, running | 16 | 89% |
+| Swarm | 18 | 91% |
+| BASIC, filling the screen with letters | 14 | 73% |
+| Tune box | 18 | 80% |
+| Plasma | 18 | 94% |
+| No edges | 7 | 97% |
+| Raster show | 7 | 97% |
 
-The machine itself always ran at the full 50 pictures a second, and the sound had no gaps. When there isn't time to show every picture, some are left out, spread evenly: in No edges at most 0.4 seconds passed between two. Working out a picture takes 3 ms at the prompt, 8 to 9 in Rooftops and Swarm and 15 in No edges, of the 20 there are, sound included. The rest goes into painting.
+The machine itself always ran at the full 50 pictures a second, and the sound had no gaps. When there isn't time to show every picture, some are left out, spread evenly: in No edges at most 0.4 seconds passed between two. Working out a picture takes 3 ms at the prompt, 8 to 9 in Rooftops and Swarm and 15 in No edges, of the 20 there are, sound included. Keeping the past takes about 4% of the processor. The rest goes into painting.
 
 The emulated processor has a perfect cache, so a real device will be slower.
 
@@ -218,17 +235,18 @@ bin/integrate --xous-root ~/xous-core --grade ~/Dev/precursor/precursor-c64
 core/src/cpu.rs, vic.rs, cia.rs, sid.rs, memory.rs   chips and bus
 core/src/machine.rs, kernal.rs, disk.rs, prg.rs      frames, KERNAL stand-in, disks and tapes, imports
 core/src/keyboard.rs, joystick.rs                    keys without releases
-core/src/tones.rs, paint.rs                          16 colours to one bit, and few rectangles
+core/src/tones.rs, paint.rs                          16 colors to one bit, and few rectangles
 core/src/state.rs, lz.rs, vault.rs                   saved places, packed and stored safely
 core/src/sound.rs, src/sound.rs                      from the sound chip to samples, and to the loudspeaker
 core/src/inside.rs, pages.rs, watch.rs               looking inside: words, pages, what to stop at
+core/src/art.rs, easel.rs                            drawings as BASIC lines, and the screen to draw on
 core/src/past.rs, tape.rs                            going back: the whole machine, and only what changed
 core/src/pace.rs                                     how much time is due
 core/src/rom_stub.rs                                 original stand-in font and start screen
 core/src/basic/, core/programs/basic/                the BASIC: words, numbers, memory, messages; its disk
 core/src/programs.rs, core/programs/                 the built-in programs, their source and assembler
 core/src/files.rs, calm.rs                          files opened by programs, no flashing
-core/games/                                          the games by others with their licences
+core/games/                                          the games by others with their licenses
 core/src/xfer.rs, room.rs                            receiving a file with a code, how much may be stored
 src/main.rs, app.rs, import.rs, space.rs             GAM shell, screens, import thread, storage count
 capture.py                                           Renode capture sequence (not yet run)
